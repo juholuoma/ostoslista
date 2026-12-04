@@ -73,6 +73,12 @@ export async function makeSupabase(cfg) {
     async joinHousehold(code) { return api.switchHousehold(ck(await sb.rpc("join_household", { p_code: code }))); },
     async renameHousehold(name) { ck(await sb.from("households").update({ name }).eq("id", hh.id)); },
     async members() { return ck(await sb.rpc("household_members", { p_household: hh.id })); },
+    // Poistaa jäsenen (tai itsen). rotate = vaihda samalla kutsukoodi; palauttaa päivitetyn ruokakunnan.
+    async removeMember(userId, rotate = false) {
+      ck(await sb.rpc("remove_member", { p_household: hh.id, p_user: userId, p_rotate_code: !!rotate }));
+      if (rotate) hh = ck(await sb.from("households").select("*").eq("id", hh.id).limit(1))[0] ?? hh;
+      return hh;
+    },
 
     async load() {
       const q = () => sb.from("lists").select("*").eq("household_id", hh.id).eq("status", "active").limit(1);
@@ -158,6 +164,7 @@ export function makeLocal() {
     async pendingMembers() { return s.pending || []; },
     async removePending(email) { s.pending = (s.pending || []).filter((p) => p.email !== email); return done(); },
     async members() { return [{ user_id: "demo", email: "demo (tämä laite)", joined_at: s.lists[0]?.created_at }]; },
+    async removeMember() { throw new Error("last member"); },
     async load() {
       return done({ list: active(), items: s.items.filter((i) => i.list_id === active().id),
         memory: s.memory, layouts: s.layouts, categories: s.categories || [] });

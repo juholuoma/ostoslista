@@ -613,6 +613,34 @@ async function openHouseholds() {
 }
 
 /* ---------------------------------------------------------------- settings */
+const memberErr = (e) => /last member/.test(e?.message || "") ? "Viimeistä jäsentä ei voi poistaa" : "Poistaminen epäonnistui";
+
+async function removeMember(m, label) {
+  const r = await choose("Poista jäsen",
+    `Poistetaanko ${label} ruokakunnasta ${S.hh.name}? Hän ei enää näe eikä voi muokata listaa. ` +
+    "Jos hän tietää kutsukoodin, hän voi liittyä takaisin, ellei koodia vaihdeta.",
+    [{ label: "Poista ja vaihda kutsukoodi", value: "rotate", primary: true },
+     { label: "Poista", value: "keep" }, { label: "Peruuta", value: null }]);
+  if (!r) return openSettings();
+  try {
+    S.hh = await api.removeMember(m.user_id, r === "rotate");
+    toast(r === "rotate" ? "Jäsen poistettu ja kutsukoodi vaihdettu" : "Jäsen poistettu");
+  } catch (e) { console.error(e); toast(memberErr(e)); }
+  openSettings();
+}
+
+async function leaveHousehold() {
+  const r = await choose("Poistu ruokakunnasta",
+    `Et näe enää ruokakunnan ${S.hh.name} listaa. Pääset takaisin vain kutsukoodilla tai jos joku jäsen lisää sinut.`,
+    [{ label: "Poistu", value: true, primary: true }, { label: "Peruuta", value: null }]);
+  if (!r) return openSettings();
+  try {
+    await api.removeMember(S.user.id);
+    localStorage.removeItem("householdId");
+    location.reload();
+  } catch (e) { console.error(e); toast(memberErr(e)); openSettings(); }
+}
+
 function openSettings() {
   openSheet("Ruokakunta & asetukset", (root, ctx) => {
     const inbox = cfg.INBOX_DOMAIN ? `${S.hh.inbox_token}@${cfg.INBOX_DOMAIN}` : null;
@@ -625,10 +653,17 @@ function openSettings() {
     const refreshMembers = async () => {
       try {
         const [ms, ps] = await Promise.all([api.members(), api.pendingMembers()]);
-        membersBox.replaceChildren(...ms.map((m) => h("div", { class: "member" },
-          h("span", null, "👤"), h("span", { class: "em" }, m.email || "(ei sähköpostia)"),
-          m.user_id === S.user?.id ? h("span", { class: "me" }, "sinä") : null)),
-          h("span", { class: "hint" }, ms.length === 1 ? "1 jäsen" : `${ms.length} jäsentä`));
+        const many = ms.length > 1;
+        membersBox.replaceChildren(...ms.map((m) => {
+          const me = m.user_id === S.user?.id, label = m.email || "(ei sähköpostia)";
+          return h("div", { class: "member" },
+            h("span", null, "👤"), h("span", { class: "em" }, label),
+            me ? h("span", { class: "me" }, "sinä") : null,
+            many && !me ? h("button", { class: "del", type: "button", title: "Poista jäsen", "aria-label": `Poista jäsen: ${label}`,
+              onclick: () => removeMember(m, label) }, "✕") : null);
+        }),
+          h("span", { class: "hint" }, ms.length === 1 ? "1 jäsen" : `${ms.length} jäsentä`),
+          many ? h("button", { class: "ghost danger", type: "button", onclick: leaveHousehold }, "Poistu ruokakunnasta") : null);
         pendingBox.replaceChildren(...ps.map((p) => h("div", { class: "member" },
           h("span", null, "⏳"), h("span", { class: "em" }, p.email), h("span", { class: "me" }, "liittyy kirjautuessaan"),
           h("button", { class: "del", type: "button", "aria-label": `Peruuta: ${p.email}`, onclick: async () => {
