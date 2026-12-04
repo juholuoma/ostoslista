@@ -86,6 +86,7 @@ img.logo { width: 44px; height: 44px; flex: none; border-radius: 13px; box-shado
   background: var(--card); color: var(--ink-2); box-shadow: var(--shadow-1); font-size: 18px; transition: color .15s, transform .12s; }
 .icon svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .icon:hover { color: var(--accent); }
+.icon.emoji { font-size: 22px; line-height: 1; }
 .icon:active { transform: scale(.95); }
 @media (max-width: 420px) {
   .top { gap: 8px; }

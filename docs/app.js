@@ -747,7 +747,7 @@ function loginScreen() {
   showScreen(h("img", { class: "logo", src: "icon.svg", alt: "" }), h("h1", null, "Ostoslista"), h("p", { class: "hint" }, "Kirjaudu sähköpostilla ja salasanalla tai luo uusi ruokakunta."), form, note, err,
     h("div", { class: "or" }, "tai ilman salasanaa"),
     h("button", { class: "ghost", type: "button", onclick: () => go(async () => { const a = email.value.trim(); if (!a) { err.textContent = "Kirjoita sähköpostiosoite ylös"; return; } await api.sendCode(a); stepCode(a); }) }, "Lähetä kirjautumiskoodi sähköpostiin"),
-    h("p", { class: "hint" }, "Unohtuiko salasana? Kirjaudu koodilla ja aseta uusi salasana asetuksista."),
+    h("p", { class: "hint" }, "Unohtuiko salasana? Kirjaudu koodilla ja aseta uusi salasana asetuksissa (⚙️)."),
     h("div", { class: "or" }, "tai ilman sähköpostia"), guestName,
     code, h("button", { class: "ghost", type: "button", onclick: goCode }, "Jatka kutsukoodilla"),
     h("p", { class: "hint" }, "Ilman sähköpostia kirjautuminen säilyy vain tällä laitteella. Jos selaimen tiedot tyhjenevät, takaisin pääsee vain ruokakunnan kutsukoodilla."));
