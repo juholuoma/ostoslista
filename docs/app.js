@@ -421,6 +421,21 @@ function openSettings() {
           : h("span", { class: "hint" }, api.demo ? "Ei käytössä demotilassa." : "Aseta INBOX_DOMAIN tiedostoon config.js (ks. README)."),
         h("span", { class: "hint" }, "Yksi tuote per rivi (tai pilkulla erotettuna) viestin tekstissä. Jos teksti on tyhjä, käytetään otsikkoa.")),
       h("button", { class: "ghost danger", type: "button", onclick: async () => { ctx.close(); await api.signOut(); location.reload(); } }, api.demo ? "Tyhjennä demotiedot" : "Kirjaudu ulos"));
+    if (!api.demo && !S.user?.user_metadata?.guest) {
+      const pw = h("input", { type: "password", placeholder: "Uusi salasana (vähintään 8 merkkiä)", autocomplete: "new-password" });
+      const pwMsg = h("span", { class: "hint" });
+      const pwForm = h("form", { class: "field", onsubmit: async (e) => {
+        e.preventDefault();
+        if (pw.value.length < 8) { pwMsg.textContent = "Salasanassa on oltava vähintään 8 merkkiä"; return; }
+        pwMsg.textContent = "Tallennetaan…";
+        try { await api.setPassword(pw.value); pw.value = ""; pwMsg.textContent = "Salasana tallennettu. Voit nyt kirjautua sähköpostilla ja salasanalla."; }
+        catch (err) { console.error(err); pwMsg.textContent = /same|different/i.test(err.message || "") ? "Uuden salasanan pitää poiketa vanhasta" : "Salasanan tallennus epäonnistui. Kirjaudu uudelleen ja yritä sitten."; }
+      } },
+        h("label", null, "Salasana (aseta tai vaihda)"),
+        h("div", { class: "copyrow" }, pw, h("button", { class: "ghost", type: "submit" }, "Tallenna")),
+        pwMsg);
+      root.children[0].after(pwForm);
+    }
     refreshMembers();
   });
 }
@@ -431,15 +446,22 @@ function showScreen(...kids) {
   s.replaceChildren(h("div", { class: "panel" }, ...kids));
 }
 function loginScreen() {
-  const err = h("div", { class: "err" }), email = h("input", { type: "email", placeholder: "sähköpostiosoite", autocomplete: "email", inputmode: "email" });
-  const go = async (fn) => {
-    err.textContent = "";
-    try { await fn(); }
-    catch (e) {
-      err.textContent = /rate limit/i.test(e.message || "")
-        ? "Sähköpostien lähetysraja on täynnä. Yritä myöhemmin uudelleen tai jatka alla ilman sähköpostia."
-        : e.message || String(e);
-    }
+  const err = h("div", { class: "err" }), note = h("div", { class: "hint" });
+  const email = h("input", { type: "email", placeholder: "sähköpostiosoite", autocomplete: "email", inputmode: "email" });
+  const password = h("input", { type: "password", placeholder: "salasana (vähintään 8 merkkiä)", autocomplete: "current-password" });
+  const authErr = (m = "") => {
+    if (/invalid login credentials/i.test(m)) return "Väärä sähköposti tai salasana";
+    if (/email not confirmed/i.test(m)) return "Vahvista ensin sähköpostisi: avaa viestissä oleva linkki ja kirjaudu sitten.";
+    if (/rate limit/i.test(m)) return "Sähköpostien lähetysraja on täynnä. Yritä myöhemmin uudelleen tai jatka alla ilman sähköpostia.";
+    if (/already registered|already been registered/i.test(m)) return "Tällä sähköpostilla on jo tunnus. Kirjaudu sisään.";
+    if (/password/i.test(m) && /(short|least|weak|character)/i.test(m)) return "Salasana on liian lyhyt tai heikko";
+    return m || "Jokin meni pieleen";
+  };
+  const go = async (fn) => { err.textContent = ""; note.textContent = ""; try { await fn(); } catch (e) { err.textContent = authErr(e.message || String(e)); } };
+  const needCreds = () => {
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.value.trim())) { err.textContent = "Tarkista sähköpostiosoite"; return false; }
+    if (password.value.length < 8) { err.textContent = "Salasanassa on oltava vähintään 8 merkkiä"; return false; }
+    return true;
   };
   const stepCode = (addr) => {
     const code = h("input", { placeholder: "Koodi sähköpostista", inputmode: "numeric", autocomplete: "one-time-code", maxlength: 10 });
@@ -450,30 +472,34 @@ function loginScreen() {
   };
   const code = h("input", { placeholder: "Kutsukoodi", autocapitalize: "none", autocomplete: "off", value: localStorage.getItem("pendingJoin") || "" });
   const guestName = h("input", { placeholder: "Nimesi (valinnainen)", maxlength: 40, autocomplete: "nickname" });
-  const newHh = h("input", { placeholder: "Uuden ruokakunnan nimi, esim. Virtasen perhe", maxlength: 40, autocomplete: "off" });
   const joinErr = {
     invalid_code: "Kutsukoodi ei kelpaa",
     too_many_guests: "Ruokakunnassa on jo liian monta ilman sähköpostia liittynyttä",
     too_many_requests: "Liian monta uutta tunnusta juuri nyt. Yritä myöhemmin uudelleen.",
   };
-  // Kirjautuminen ilman sähköpostia: liitytään koodilla tai luodaan uusi ruokakunta.
-  const guest = async (fn, fallback) => {
-    err.textContent = "";
-    try { await fn(); localStorage.removeItem("pendingJoin"); await boot(); }
-    catch (e) { err.textContent = joinErr[e.message] || fallback; }
+  const goCode = async () => {
+    err.textContent = ""; if (!code.value.trim()) { err.textContent = "Kirjoita kutsukoodi"; return; }
+    try { await api.joinWithCode(code.value, guestName.value); localStorage.removeItem("pendingJoin"); await boot(); }
+    catch (e) { err.textContent = joinErr[e.message] || "Kirjautuminen kutsukoodilla epäonnistui"; }
   };
-  const goCode = () => {
-    if (!code.value.trim()) { err.textContent = "Kirjoita kutsukoodi"; return; }
-    return guest(() => api.joinWithCode(code.value, guestName.value), "Kirjautuminen kutsukoodilla epäonnistui");
-  };
-  const goCreate = () => guest(() => api.createGuestHousehold(newHh.value, guestName.value), "Ruokakunnan luonti epäonnistui");
-  showScreen(h("div", { class: "logo" }, "🛒"), h("h1", null, "Ostoslista"), h("p", { class: "hint" }, "Kirjaudu sähköpostilla, salasanaa ei tarvita."), email,
-    h("button", { class: "primary", type: "button", onclick: () => go(async () => { const a = email.value.trim(); if (!a) return; await api.sendCode(a); stepCode(a); }) }, "Lähetä koodi"),
+  const form = h("form", { onsubmit: (e) => { e.preventDefault(); signIn(); } });
+  const signIn = () => go(async () => { if (!needCreds()) return; await api.signInPassword(email.value.trim(), password.value); await boot(); });
+  const signUp = () => go(async () => {
+    if (!needCreds()) return;
+    const signedIn = await api.signUp(email.value.trim(), password.value);
+    if (signedIn) return boot();
+    note.textContent = "Tunnus luotu. Vahvista sähköpostisi viestissä olevasta linkistä ja kirjaudu sitten sisään salasanallasi.";
+  });
+  form.append(email, password,
+    h("button", { class: "primary", type: "submit" }, "Kirjaudu"),
+    h("button", { class: "ghost", type: "button", onclick: signUp }, "Luo tunnus"));
+  showScreen(h("div", { class: "logo" }, "🛒"), h("h1", null, "Ostoslista"), h("p", { class: "hint" }, "Kirjaudu sähköpostilla ja salasanalla tai luo uusi tunnus."), form, note, err,
+    h("div", { class: "or" }, "tai ilman salasanaa"),
+    h("button", { class: "ghost", type: "button", onclick: () => go(async () => { const a = email.value.trim(); if (!a) { err.textContent = "Kirjoita sähköpostiosoite ylös"; return; } await api.sendCode(a); stepCode(a); }) }, "Lähetä kirjautumiskoodi sähköpostiin"),
+    h("p", { class: "hint" }, "Unohtuiko salasana? Kirjaudu koodilla ja aseta uusi salasana asetuksissa (⚙️)."),
     h("div", { class: "or" }, "tai ilman sähköpostia"), guestName,
     code, h("button", { class: "ghost", type: "button", onclick: goCode }, "Jatka kutsukoodilla"),
-    h("div", { class: "or" }, "tai"),
-    newHh, h("button", { class: "ghost", type: "button", onclick: goCreate }, "Luo uusi ruokakunta"),
-    h("p", { class: "hint" }, "Ilman sähköpostia kirjautuminen säilyy vain tällä laitteella. Jos selaimen tiedot tyhjenevät, takaisin pääsee vain ruokakunnan kutsukoodilla, joten kerro koodi myös muille jäsenille."), err);
+    h("p", { class: "hint" }, "Ilman sähköpostia kirjautuminen säilyy vain tällä laitteella. Jos selaimen tiedot tyhjenevät, takaisin pääsee vain ruokakunnan kutsukoodilla."));
 }
 function setupScreen() {
   const err = h("div", { class: "err" });

@@ -29,9 +29,14 @@ export async function makeSupabase(cfg) {
       if (!res.ok) throw new Error(body.error || "join_failed");
       ck(await sb.auth.verifyOtp({ token_hash: body.token_hash, type: "email" }));
     },
-    joinWithCode(code, name) { return api.guestSignIn({ action: "join", code, name }); },
-    // Uusi ruokakunta suoraan kirjautumisnäkymästä, ilman sähköpostia (luo vierastunnuksen ja ruokakunnan).
-    createGuestHousehold(household, name) { return api.guestSignIn({ action: "create", household, name }); },
+    joinWithCode(code, name) { return api.guestSignIn({ code, name }); },
+    // Perinteinen sähköposti + salasana. Palauttaa true, jos istunto syntyi heti (sähköpostin vahvistus ei ole päällä).
+    async signInPassword(email, password) { ck(await sb.auth.signInWithPassword({ email, password })); },
+    async signUp(email, password) {
+      const d = ck(await sb.auth.signUp({ email, password, options: { emailRedirectTo: location.origin + location.pathname } }));
+      return !!d.session;
+    },
+    async setPassword(password) { ck(await sb.auth.updateUser({ password })); },
     async signOut() { channel && sb.removeChannel(channel); channel = null; await sb.auth.signOut(); hh = null; },
 
     // Käyttäjällä voi olla useita ruokakuntia. Valittu ruokakunta muistetaan selaimessa (localStorage).
@@ -122,7 +127,7 @@ export function makeLocal() {
   return {
     demo: true,
     async user() { return { id: "demo", email: "demo" }; },
-    async sendCode() {}, async verify() {}, async joinWithCode() {}, async createGuestHousehold() {}, async signOut() { s = fresh(); save(); },
+    async sendCode() {}, async verify() {}, async joinWithCode() {}, async signInPassword() {}, async signUp() { return true; }, async setPassword() {}, async signOut() { s = fresh(); save(); },
     async household() { return s.hh; },
     async households() { return [{ id: s.hh.id, name: s.hh.name }]; },
     async switchHousehold() { return s.hh; },

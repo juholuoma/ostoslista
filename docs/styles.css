@@ -140,6 +140,7 @@ details.hist li.undone { outline: 1px dashed var(--muted); }
 .panel { width: min(420px, 100%); background: var(--card); border: 1px solid var(--line); border-radius: 22px; padding: 26px 22px; display: grid; gap: 14px; box-shadow: 0 10px 40px #0001; }
 .panel h1 { font-size: 24px; white-space: normal; }
 .panel .logo { font-size: 48px; }
+.panel form { display: grid; gap: 12px; }
 .panel input { min-height: 50px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg); width: 100%; }
 .err { color: var(--danger); font-size: 14px; min-height: 1em; }
 .or { text-align: center; color: var(--muted); font-size: 14px; }
