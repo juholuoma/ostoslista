@@ -1,0 +1,134 @@
+// Data layer. Two interchangeable adapters: Supabase (shared, multi-tenant) and a local demo.
+import { DEFAULT_ORDER } from "./dict.js";
+
+const ck = (r) => { if (r.error) throw r.error; return r.data; };
+const nowIso = () => new Date().toISOString();
+
+/* ----------------------------------------------------------------- Supabase */
+export async function makeSupabase(cfg) {
+  const { createClient } = await import("https://esm.sh/@supabase/supabase-js@2");
+  const sb = createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY, {
+    auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false },
+  });
+  let hh = null, channel = null;
+
+  const api = {
+    demo: false,
+    async user() { const { data } = await sb.auth.getSession(); return data.session?.user ?? null; },
+    async sendCode(email) { ck(await sb.auth.signInWithOtp({ email, options: { shouldCreateUser: true } })); },
+    async verify(email, token) { ck(await sb.auth.verifyOtp({ email, token, type: "email" })); },
+    async signOut() { channel && sb.removeChannel(channel); channel = null; await sb.auth.signOut(); hh = null; },
+
+    async household() {
+      hh = ck(await sb.from("households").select("*").order("created_at").limit(1))[0] ?? null;
+      return hh;
+    },
+    async createHousehold(name) { ck(await sb.rpc("create_household", { p_name: name })); return api.household(); },
+    async joinHousehold(code) { ck(await sb.rpc("join_household", { p_code: code })); return api.household(); },
+    async renameHousehold(name) { ck(await sb.from("households").update({ name }).eq("id", hh.id)); },
+
+    async load() {
+      const q = () => sb.from("lists").select("*").eq("household_id", hh.id).eq("status", "active").limit(1);
+      let list = ck(await q())[0];
+      if (!list) {
+        const ins = await sb.from("lists").insert({ household_id: hh.id }).select().single();
+        list = ins.error ? ck(await q())[0] : ins.data; // lost a race with another member
+      }
+      const [items, memory, layouts] = (await Promise.all([
+        sb.from("items").select("*").eq("list_id", list.id).order("created_at"),
+        sb.from("item_memory").select("*").eq("household_id", hh.id).order("times", { ascending: false }).limit(1500),
+        sb.from("layouts").select("*").eq("household_id", hh.id).order("created_at"),
+      ])).map(ck);
+      return { list, items, memory, layouts };
+    },
+    async addItems(items) { ck(await sb.from("items").insert(items.map((i) => ({ ...i, household_id: hh.id })))); },
+    async updateItem(id, patch) { ck(await sb.from("items").update(patch).eq("id", id)); },
+    async deleteItem(id) { ck(await sb.from("items").delete().eq("id", id)); },
+    async upsertMemory(rows) {
+      ck(await sb.from("item_memory").upsert(rows.map((m) => ({ ...m, household_id: hh.id })), { onConflict: "household_id,name_key" }));
+    },
+    async deleteMemory(key) { ck(await sb.from("item_memory").delete().eq("household_id", hh.id).eq("name_key", key)); },
+    async saveLayout(l) { ck(await sb.from("layouts").upsert({ id: l.id, household_id: hh.id, name: l.name, categories: l.categories })); },
+    async deleteLayout(id) { ck(await sb.from("layouts").delete().eq("id", id)); },
+
+    async finishList({ listId, name, carryIds }) {
+      ck(await sb.from("lists").update({ status: "archived", archived_at: nowIso(), name }).eq("id", listId));
+      const list = ck(await sb.from("lists").insert({ household_id: hh.id }).select().single());
+      if (carryIds.length) ck(await sb.from("items").update({ list_id: list.id }).in("id", carryIds));
+      return list;
+    },
+    async history() {
+      return ck(await sb.from("lists").select("*, items(*)").eq("household_id", hh.id).eq("status", "archived")
+        .order("archived_at", { ascending: false }).limit(40));
+    },
+    subscribe(cb) {
+      channel && sb.removeChannel(channel);
+      channel = sb.channel("hh-" + hh.id);
+      for (const table of ["items", "lists", "item_memory", "layouts"]) {
+        channel.on("postgres_changes", { event: "*", schema: "public", table, filter: `household_id=eq.${hh.id}` }, cb);
+      }
+      channel.subscribe();
+    },
+  };
+  return api;
+}
+
+/* --------------------------------------------------------------- Local demo */
+export function makeLocal() {
+  const KEY = "ostoslista-demo-v1";
+  let s = JSON.parse(localStorage.getItem(KEY) || "null");
+  const fresh = () => ({
+    hh: { id: "demo", name: "Demo-ruokakunta", invite_code: "demo", inbox_token: "0000000000000000" },
+    lists: [{ id: crypto.randomUUID(), name: "Ostoslista", status: "active", created_at: nowIso(), archived_at: null }],
+    items: [], memory: [],
+    layouts: [{ id: crypto.randomUUID(), name: "Oletusjärjestys", categories: [...DEFAULT_ORDER] }],
+  });
+  if (!s) s = fresh();
+  const save = () => localStorage.setItem(KEY, JSON.stringify(s));
+  const active = () => s.lists.find((l) => l.status === "active");
+  const done = async (v) => { save(); return v; };
+
+  return {
+    demo: true,
+    async user() { return { id: "demo", email: "demo" }; },
+    async sendCode() {}, async verify() {}, async signOut() { s = fresh(); save(); },
+    async household() { return s.hh; },
+    async createHousehold() { return s.hh; }, async joinHousehold() { return s.hh; },
+    async renameHousehold(name) { s.hh.name = name; return done(); },
+    async load() {
+      return done({ list: active(), items: s.items.filter((i) => i.list_id === active().id),
+        memory: s.memory, layouts: s.layouts });
+    },
+    async addItems(items) { s.items.push(...items.map((i) => ({ ...i, household_id: "demo" }))); return done(); },
+    async updateItem(id, patch) { Object.assign(s.items.find((i) => i.id === id) || {}, patch); return done(); },
+    async deleteItem(id) { s.items = s.items.filter((i) => i.id !== id); return done(); },
+    async upsertMemory(rows) {
+      for (const r of rows) {
+        const i = s.memory.findIndex((m) => m.name_key === r.name_key);
+        if (i >= 0) s.memory[i] = { ...s.memory[i], ...r }; else s.memory.push({ ...r });
+      }
+      return done();
+    },
+    async deleteMemory(key) { s.memory = s.memory.filter((m) => m.name_key !== key); return done(); },
+    async saveLayout(l) {
+      const i = s.layouts.findIndex((x) => x.id === l.id);
+      if (i >= 0) s.layouts[i] = { ...s.layouts[i], ...l }; else s.layouts.push({ ...l });
+      return done();
+    },
+    async deleteLayout(id) { s.layouts = s.layouts.filter((l) => l.id !== id); return done(); },
+    async finishList({ listId, name, carryIds }) {
+      const old = s.lists.find((l) => l.id === listId);
+      Object.assign(old, { status: "archived", archived_at: nowIso(), name });
+      const list = { id: crypto.randomUUID(), name: "Ostoslista", status: "active", created_at: nowIso(), archived_at: null };
+      s.lists.push(list);
+      s.items.filter((i) => carryIds.includes(i.id)).forEach((i) => (i.list_id = list.id));
+      return done(list);
+    },
+    async history() {
+      return s.lists.filter((l) => l.status === "archived")
+        .sort((a, b) => b.archived_at.localeCompare(a.archived_at))
+        .map((l) => ({ ...l, items: s.items.filter((i) => i.list_id === l.id) }));
+    },
+    subscribe() {},
+  };
+}

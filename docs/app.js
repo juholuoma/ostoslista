@@ -1,0 +1,390 @@
+import { CATS, CAT, DEFAULT_ORDER, EMOJI_SET, guess } from "./dict.js";
+import { makeLocal, makeSupabase } from "./api.js";
+
+const cfg = window.APP_CONFIG || {};
+const $ = (s, r = document) => r.querySelector(s);
+
+/* ------------------------------------------------------------------ helpers */
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (["value", "checked", "disabled", "hidden", "selected"].includes(k)) el[k] = v;
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) el.append(kid.nodeType ? kid : document.createTextNode(kid));
+  return el;
+}
+const nameKey = (s) => s.trim().toLowerCase().replace(/\s+/g, " ");
+const cleanName = (s) => s.trim().replace(/\s+/g, " ").slice(0, 80);
+let toastT;
+function toast(msg) {
+  const t = $("#toast"); t.textContent = msg; t.classList.add("show");
+  clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), 2200);
+}
+async function copy(text) {
+  try { await navigator.clipboard.writeText(text); toast("Kopioitu"); }
+  catch { toast("Kopioi käsin"); }
+}
+const fmtDate = (iso) => new Date(iso).toLocaleDateString("fi-FI", { weekday: "short", day: "numeric", month: "numeric", year: "numeric" });
+
+/* -------------------------------------------------------------------- state */
+let api;
+const S = {
+  hh: null, list: null, items: [], memory: new Map(), layouts: [],
+  layoutId: localStorage.getItem("layoutId"), tab: "list", pastEdit: false,
+};
+let pending = 0, reloadT;
+
+const layout = () => S.layouts.find((l) => l.id === S.layoutId) || S.layouts[0] || { id: null, name: "Oletusjärjestys", categories: DEFAULT_ORDER };
+function resolve(name, emoji, category) {
+  const m = S.memory.get(nameKey(name)); const g = guess(name);
+  return {
+    emoji: emoji || m?.emoji || g?.emoji || "🛒",
+    cat: category || m?.category || g?.cat || "muu",
+    custom: !!(emoji || m?.emoji),
+  };
+}
+
+async function run(fn) {
+  pending++;
+  try { await fn(); }
+  catch (e) { console.error(e); toast("Tallennus epäonnistui, ladataan uudelleen"); await reload(); }
+  finally { pending--; }
+}
+function applyData(d) {
+  S.list = d.list; S.items = d.items; S.layouts = d.layouts;
+  S.memory = new Map(d.memory.map((m) => [m.name_key, m]));
+  if (!S.layouts.find((l) => l.id === S.layoutId)) S.layoutId = S.layouts[0]?.id ?? null;
+}
+async function reload() { applyData(await api.load()); render(); }
+function scheduleReload() {
+  clearTimeout(reloadT);
+  reloadT = setTimeout(() => (pending ? scheduleReload() : reload().catch(console.error)), 400);
+}
+
+/* ------------------------------------------------------------------- sheets */
+const dlg = $("#sheet");
+let sheetBuild = null;
+function openSheet(title, build) {
+  sheetBuild = build; $("#sheetTitle").textContent = title;
+  const redo = () => { const b = $("#sheetBody"); b.replaceChildren(); sheetBuild(b, ctx); };
+  const ctx = { redo, close: () => dlg.close() };
+  redo();
+  if (!dlg.open) dlg.showModal();
+}
+$("#sheetClose").onclick = () => dlg.close();
+dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
+dlg.addEventListener("close", () => { sheetBuild = null; });
+
+function choose(title, text, options) {
+  return new Promise((resolveP) => {
+    openSheet(title, (root, ctx) => {
+      root.append(h("p", null, text),
+        h("div", { class: "btnrow" }, options.map((o) =>
+          h("button", { class: o.primary ? "primary" : "ghost", type: "button", onclick: () => { done = true; ctx.close(); resolveP(o.value); } }, o.label))));
+    });
+    let done = false;
+    dlg.addEventListener("close", () => { if (!done) resolveP(null); }, { once: true });
+  });
+}
+
+/* ---------------------------------------------------------------- list ops */
+async function addNames(names) {
+  const have = new Set(S.items.filter((i) => !i.done).map((i) => nameKey(i.name)));
+  const add = [], mem = [];
+  for (const raw of names) {
+    const name = cleanName(raw); if (!name) continue;
+    const k = nameKey(name); if (have.has(k)) continue; have.add(k);
+    add.push({ id: crypto.randomUUID(), list_id: S.list.id, name, emoji: null, category: null, done: false, done_at: null, source: "app", created_at: new Date().toISOString() });
+    const m = S.memory.get(k) || { name_key: k, name, emoji: null, category: null, times: 0 };
+    m.times++; m.last_used = new Date().toISOString(); S.memory.set(k, m); mem.push(m);
+  }
+  if (!add.length) return toast("Tuote on jo listalla");
+  S.items.push(...add); render();
+  await run(async () => { await api.addItems(add); await api.upsertMemory(mem); });
+}
+async function toggleDone(it) {
+  it.done = !it.done; it.done_at = it.done ? new Date().toISOString() : null; render();
+  await run(() => api.updateItem(it.id, { done: it.done, done_at: it.done_at }));
+}
+async function removeItem(it) {
+  S.items = S.items.filter((i) => i.id !== it.id); render();
+  await run(() => api.deleteItem(it.id));
+}
+async function finishShopping() {
+  const done = S.items.filter((i) => i.done), left = S.items.filter((i) => !i.done);
+  if (!done.length) return toast("Kuittaa ensin ostetut tuotteet");
+  let carry = true;
+  if (left.length) {
+    const r = await choose("Päätä ostokset",
+      `${done.length} ostettua tallentuu vanhoihin listoihin. ${left.length} tuotetta jäi kuittaamatta.`,
+      [{ label: "Siirrä ne uudelle listalle", value: "carry", primary: true },
+       { label: "Jätä ne vanhaan listaan", value: "leave" }, { label: "Peruuta", value: null }]);
+    if (!r) return; carry = r === "carry";
+  }
+  const name = "Ostokset " + new Date().toLocaleDateString("fi-FI");
+  await run(async () => {
+    S.list = await api.finishList({ listId: S.list.id, name, carryIds: carry ? left.map((i) => i.id) : [] });
+    await reload();
+  });
+  toast("Lista tallennettu ✔");
+}
+
+/* ------------------------------------------------------------------ render */
+function itemRow(it, { dim } = {}) {
+  const r = resolve(it.name, it.emoji, it.category);
+  return h("div", { class: "row" + (it.done ? " done" : "") },
+    h("button", { class: "check", type: "button", "aria-label": it.done ? "Peru kuittaus" : "Kuittaa ostetuksi", onclick: () => toggleDone(it) }, h("i", null, "✓")),
+    h("button", { class: "emo" + (r.custom ? "" : " auto"), type: "button", "aria-label": "Muokkaa tuotetta", onclick: () => editItem(it.id) }, r.emoji),
+    h("button", { class: "name", type: "button", onclick: () => editItem(it.id) }, it.name, it.source === "email" ? h("span", { class: "badge" }, "  ✉️") : null),
+    h("button", { class: "del", type: "button", "aria-label": "Poista", onclick: () => removeItem(it) }, "✕"));
+}
+function renderList() {
+  const body = $("#listBody"); body.replaceChildren();
+  const open = S.items.filter((i) => !i.done), done = S.items.filter((i) => i.done);
+  if (!S.items.length) {
+    body.append(h("div", { class: "empty" }, h("span", { class: "big" }, "🧺"), "Lista on tyhjä. Lisää jotain yllä tai napauta tuote oikealta ", h("b", null, "Aiemmin ostetut"), "-listasta."));
+  }
+  const order = [...layout().categories, ...CATS.map((c) => c.id).filter((id) => !layout().categories.includes(id))];
+  const groups = new Map(order.map((id) => [id, []]));
+  for (const it of open) groups.get(resolve(it.name, it.emoji, it.category).cat)?.push(it);
+  for (const [id, its] of groups) {
+    if (!its.length) continue;
+    body.append(h("div", { class: "group" }, h("h4", null, `${CAT[id].emoji} ${CAT[id].label}`),
+      h("div", { class: "card" }, its.map((it) => itemRow(it)))));
+  }
+  if (done.length) body.append(h("div", { class: "group" }, h("h4", null, `✔ Ostettu (${done.length})`),
+    h("div", { class: "card" }, done.map((it) => itemRow(it)))));
+  $("#countList").textContent = open.length;
+  $("#finishBar").hidden = !done.length;
+  $("#finishCount").textContent = `(${done.length})`;
+}
+function renderPast() {
+  const q = nameKey($("#pastSearch").value || "");
+  const onList = new Set(S.items.filter((i) => !i.done).map((i) => nameKey(i.name)));
+  const entries = [...S.memory.values()].filter((m) => !q || m.name_key.includes(q))
+    .sort((a, b) => (b.times - a.times) || String(b.last_used).localeCompare(String(a.last_used)));
+  const body = $("#pastBody"); body.replaceChildren();
+  $("#pastEdit").textContent = S.pastEdit ? "Valmis" : "Muokkaa";
+  if (!entries.length) return body.append(h("p", { class: "hint" }, q ? "Ei osumia." : "Kaikki listalle lisätyt tuotteet tallentuvat tänne, niin ne on helppo lisätä uudelleen."));
+  const order = [...layout().categories, ...CATS.map((c) => c.id)];
+  const by = new Map();
+  for (const m of entries) { const c = resolve(m.name, m.emoji, m.category).cat; (by.get(c) || by.set(c, []).get(c)).push(m); }
+  for (const id of [...new Set(order)]) {
+    const ms = by.get(id); if (!ms) continue;
+    body.append(h("div", { class: "group" }, h("h4", null, `${CAT[id].emoji} ${CAT[id].label}`),
+      h("div", { class: "chips" }, ms.map((m) => {
+        const on = onList.has(m.name_key), e = resolve(m.name, m.emoji, m.category).emoji;
+        return h("button", { class: "chip" + (on ? " on" : ""), type: "button",
+          onclick: () => (S.pastEdit ? forget(m) : on ? toast("On jo listalla") : addNames([m.name])) },
+          e, " ", m.name, on && !S.pastEdit ? " ✓" : "", S.pastEdit ? h("span", { class: "x" }, "✕") : null);
+      }))));
+  }
+}
+async function forget(m) {
+  S.memory.delete(m.name_key); renderPast();
+  await run(() => api.deleteMemory(m.name_key));
+}
+function renderSuggest() {
+  const q = nameKey($("#addInput").value || ""), box = $("#suggest"); box.replaceChildren();
+  if (!q) return;
+  const onList = new Set(S.items.filter((i) => !i.done).map((i) => nameKey(i.name)));
+  [...S.memory.values()].filter((m) => m.name_key.includes(q) && !onList.has(m.name_key))
+    .sort((a, b) => (b.name_key.startsWith(q) - a.name_key.startsWith(q)) || b.times - a.times).slice(0, 6)
+    .forEach((m) => box.append(h("button", { class: "chip", type: "button",
+      onclick: () => { $("#addInput").value = ""; renderSuggest(); addNames([m.name]); } },
+      resolve(m.name, m.emoji, m.category).emoji, " ", m.name)));
+}
+function render() {
+  $("#hhName").textContent = S.hh?.name || "Ostoslista";
+  $("#layoutName").textContent = layout().name;
+  renderList(); renderPast();
+}
+
+/* ------------------------------------------------------------ item editing */
+function editItem(id) {
+  const it = S.items.find((i) => i.id === id); if (!it) return;
+  const d = { name: it.name, emoji: it.emoji, category: it.category };
+  openSheet("Muokkaa tuotetta", (root, ctx) => {
+    const r = resolve(d.name, d.emoji, d.category);
+    root.append(
+      h("div", { class: "bigemo" }, r.emoji),
+      h("div", { class: "field" }, h("label", null, "Nimi"),
+        h("input", { value: d.name, maxlength: 80, oninput: (e) => (d.name = e.target.value) })),
+      h("div", { class: "field" }, h("label", null, "Emoji ", h("span", { class: "hint" }, d.emoji ? "(oma valinta)" : "(automaattinen)")),
+        h("div", { class: "egrid" }, EMOJI_SET.map((em) => h("button", { type: "button", class: em === d.emoji ? "sel" : "", onclick: () => { d.emoji = em; ctx.redo(); } }, em))),
+        h("div", { class: "btnrow" },
+          h("input", { placeholder: "…tai kirjoita oma emoji", maxlength: 8, onchange: (e) => { const v = e.target.value.trim(); if (v) { d.emoji = v; ctx.redo(); } } }),
+          h("button", { class: "ghost", type: "button", onclick: () => { d.emoji = null; ctx.redo(); } }, "Automaattinen"))),
+      h("div", { class: "field" }, h("label", null, "Osasto kaupassa"),
+        h("select", { onchange: (e) => { d.category = e.target.value || null; } },
+          h("option", { value: "", selected: !d.category }, `Automaattinen (${CAT[guess(d.name)?.cat || "muu"].label})`),
+          CATS.map((c) => h("option", { value: c.id, selected: d.category === c.id }, `${c.emoji} ${c.label}`)))),
+      h("p", { class: "hint" }, "Valinnat muistetaan tälle tuotteelle jatkossa."),
+      h("div", { class: "btnrow" },
+        h("button", { class: "ghost danger", type: "button", onclick: () => { ctx.close(); removeItem(it); } }, "Poista"),
+        h("button", { class: "primary", type: "button", onclick: () => { ctx.close(); saveItem(it, d); } }, "Tallenna")));
+  });
+}
+async function saveItem(it, d) {
+  const name = cleanName(d.name) || it.name;
+  Object.assign(it, { name, emoji: d.emoji, category: d.category });
+  const k = nameKey(name);
+  const m = S.memory.get(k) || { name_key: k, name, times: 1, last_used: new Date().toISOString() };
+  m.emoji = d.emoji; m.category = d.category; S.memory.set(k, m);
+  render();
+  await run(async () => { await api.updateItem(it.id, { name, emoji: d.emoji, category: d.category }); await api.upsertMemory([m]); });
+}
+
+/* ----------------------------------------------------------- store layouts */
+function openLayouts() {
+  let sel = layout().id, draft = null;
+  const load = () => { const l = S.layouts.find((x) => x.id === sel) || S.layouts[0]; draft = l ? { ...l, categories: [...l.categories] } : { id: null, name: "Uusi kauppa", categories: [...DEFAULT_ORDER] }; };
+  load();
+  openSheet("Kaupan järjestys", (root, ctx) => {
+    const move = (i, dir) => { const c = draft.categories; [c[i], c[i + dir]] = [c[i + dir], c[i]]; ctx.redo(); };
+    root.append(
+      h("p", { class: "hint" }, "Lista järjestyy sen mukaan, missä järjestyksessä osastot tulevat vastaan kaupassa. Tallenna eri kaupoille omat järjestykset."),
+      h("div", { class: "field" }, h("label", null, "Kauppa"),
+        h("select", { onchange: (e) => { sel = e.target.value; load(); ctx.redo(); } },
+          S.layouts.map((l) => h("option", { value: l.id, selected: l.id === sel }, l.name)))),
+      h("div", { class: "field" }, h("label", null, "Nimi"), h("input", { value: draft.name, maxlength: 40, oninput: (e) => (draft.name = e.target.value) })),
+      draft.categories.map((id, i) => h("div", { class: "lrow" }, h("span", null, `${i + 1}. ${CAT[id].emoji} ${CAT[id].label}`),
+        h("button", { type: "button", disabled: i === 0, "aria-label": "Ylös", onclick: () => move(i, -1) }, "▲"),
+        h("button", { type: "button", disabled: i === draft.categories.length - 1, "aria-label": "Alas", onclick: () => move(i, 1) }, "▼"))),
+      h("div", { class: "btnrow" },
+        h("button", { class: "primary", type: "button", onclick: async () => { await persist(draft.id || crypto.randomUUID()); } }, "Tallenna ja käytä"),
+        h("button", { class: "ghost", type: "button", onclick: async () => { await persist(crypto.randomUUID()); } }, "Tallenna uutena")),
+      S.layouts.length > 1 ? h("button", { class: "ghost danger", type: "button", onclick: async () => {
+        S.layouts = S.layouts.filter((l) => l.id !== sel); S.layoutId = S.layouts[0].id; localStorage.setItem("layoutId", S.layoutId);
+        const gone = sel; ctx.close(); render(); await run(() => api.deleteLayout(gone));
+      } }, "Poista tämä järjestys") : null);
+    async function persist(id) {
+      const l = { id, name: cleanName(draft.name) || "Kauppa", categories: [...draft.categories] };
+      const i = S.layouts.findIndex((x) => x.id === id);
+      if (i >= 0) S.layouts[i] = l; else S.layouts.push(l);
+      S.layoutId = id; localStorage.setItem("layoutId", id); ctx.close(); render();
+      await run(() => api.saveLayout(l));
+      toast("Tallennettu");
+    }
+  });
+}
+
+/* ----------------------------------------------------------------- history */
+async function openHistory() {
+  openSheet("Vanhat listat", (root) => root.append(h("p", { class: "hint" }, "Ladataan…")));
+  let lists;
+  try { lists = await api.history(); } catch (e) { console.error(e); return toast("Historian lataus epäonnistui"); }
+  openSheet("Vanhat listat", (root, ctx) => {
+    if (!lists.length) return root.append(h("div", { class: "empty" }, h("span", { class: "big" }, "📜"), "Päätetyt ostokset tallentuvat tänne."));
+    for (const l of lists) {
+      const its = (l.items || []).sort((a, b) => Number(b.done) - Number(a.done));
+      const bought = its.filter((i) => i.done).length;
+      root.append(h("details", { class: "hist" },
+        h("summary", null, h("span", null, fmtDate(l.archived_at || l.created_at)), h("span", { class: "hint" }, `${bought}/${its.length} ostettu`)),
+        h("ul", null, its.map((i) => h("li", { class: i.done ? "" : "undone" }, resolve(i.name, i.emoji, i.category).emoji + " " + i.name))),
+        h("button", { class: "ghost", type: "button", style: "width:100%;margin-bottom:8px", onclick: () => { ctx.close(); addNames(its.map((i) => i.name)); } }, "Lisää kaikki nykyiselle listalle")));
+    }
+  });
+}
+
+/* ---------------------------------------------------------------- settings */
+function openSettings() {
+  openSheet("Ruokakunta & asetukset", (root, ctx) => {
+    const inbox = cfg.INBOX_DOMAIN ? `${S.hh.inbox_token}@${cfg.INBOX_DOMAIN}` : null;
+    const link = `${location.origin}${location.pathname}?join=${S.hh.invite_code}`;
+    const rename = h("input", { value: S.hh.name, maxlength: 40 });
+    root.append(
+      h("div", { class: "field" }, h("label", null, "Ruokakunnan nimi"),
+        h("div", { class: "copyrow" }, rename, h("button", { class: "ghost", type: "button", onclick: async () => {
+          const n = cleanName(rename.value); if (!n) return; S.hh.name = n; render(); await run(() => api.renameHousehold(n)); toast("Nimi tallennettu"); } }, "Tallenna"))),
+      h("div", { class: "field" }, h("label", null, "Kutsu perheenjäsen (kutsulinkki)"),
+        h("div", { class: "copyrow" }, h("input", { value: link, readonly: true, onfocus: (e) => e.target.select() }),
+          h("button", { class: "ghost", type: "button", onclick: () => copy(link) }, "Kopioi")),
+        h("span", { class: "hint" }, `Tai kutsukoodi: ${S.hh.invite_code}`)),
+      h("div", { class: "field" }, h("label", null, "✉️ Sähköpostilaatikko, lähetä tuotteet listalle"),
+        inbox ? h("div", { class: "copyrow" }, h("input", { value: inbox, readonly: true, onfocus: (e) => e.target.select() }),
+            h("button", { class: "ghost", type: "button", onclick: () => copy(inbox) }, "Kopioi"))
+          : h("span", { class: "hint" }, api.demo ? "Ei käytössä demotilassa." : "Aseta INBOX_DOMAIN tiedostoon config.js (ks. README)."),
+        h("span", { class: "hint" }, "Yksi tuote per rivi (tai pilkulla erotettuna) viestin tekstissä. Jos teksti on tyhjä, käytetään otsikkoa.")),
+      h("button", { class: "ghost danger", type: "button", onclick: async () => { ctx.close(); await api.signOut(); location.reload(); } }, api.demo ? "Tyhjennä demotiedot" : "Kirjaudu ulos"));
+  });
+}
+
+/* ------------------------------------------------------- login / onboarding */
+function showScreen(...kids) {
+  $("#app").hidden = true; const s = $("#screen"); s.hidden = false;
+  s.replaceChildren(h("div", { class: "panel" }, ...kids));
+}
+function loginScreen() {
+  const err = h("div", { class: "err" }), email = h("input", { type: "email", placeholder: "sähköpostiosoite", autocomplete: "email", inputmode: "email" });
+  const go = async (fn) => { err.textContent = ""; try { await fn(); } catch (e) { err.textContent = e.message || String(e); } };
+  const stepCode = (addr) => {
+    const code = h("input", { placeholder: "Koodi sähköpostista", inputmode: "numeric", autocomplete: "one-time-code", maxlength: 10 });
+    showScreen(h("div", { class: "logo" }, "📬"), h("h1", null, "Syötä koodi"), h("p", { class: "hint" }, `Lähetimme kirjautumiskoodin osoitteeseen ${addr}.`), code,
+      h("button", { class: "primary", type: "button", onclick: () => go(async () => { await api.verify(addr, code.value.trim()); await boot(); }) }, "Kirjaudu"), err,
+      h("button", { class: "linkish", type: "button", onclick: loginScreen }, "← Vaihda osoite"));
+    code.focus();
+  };
+  showScreen(h("div", { class: "logo" }, "🛒"), h("h1", null, "Ostoslista"), h("p", { class: "hint" }, "Kirjaudu sähköpostilla, salasanaa ei tarvita."), email,
+    h("button", { class: "primary", type: "button", onclick: () => go(async () => { const a = email.value.trim(); if (!a) return; await api.sendCode(a); stepCode(a); }) }, "Lähetä koodi"), err);
+}
+function setupScreen() {
+  const err = h("div", { class: "err" });
+  const name = h("input", { placeholder: "Esim. Virtasen perhe", maxlength: 40 });
+  const code = h("input", { placeholder: "Kutsukoodi", autocapitalize: "none", value: localStorage.getItem("pendingJoin") || "" });
+  const go = async (fn) => { err.textContent = ""; try { S.hh = await fn(); localStorage.removeItem("pendingJoin"); await start(); } catch (e) { err.textContent = /invalid invite/.test(e.message) ? "Kutsukoodi ei kelpaa" : e.message; } };
+  showScreen(h("div", { class: "logo" }, "🏠"), h("h1", null, "Ruokakunta"), h("p", { class: "hint" }, "Lista jaetaan ruokakunnan jäsenten kesken."),
+    code, h("button", { class: "primary", type: "button", onclick: () => go(() => api.joinHousehold(code.value)) }, "Liity kutsukoodilla"),
+    h("div", { class: "or" }, "tai"), name,
+    h("button", { class: "ghost", type: "button", onclick: () => go(() => api.createHousehold(name.value)) }, "Luo uusi ruokakunta"), err);
+}
+
+/* -------------------------------------------------------------------- boot */
+async function start() {
+  $("#screen").hidden = true; $("#app").hidden = false; $("#demoBanner").hidden = !api.demo;
+  await reload(); api.subscribe(scheduleReload);
+}
+async function boot() {
+  try {
+    if (!api) api = cfg.SUPABASE_URL ? await makeSupabase(cfg) : makeLocal();
+    const user = await api.user();
+    if (!user) return loginScreen();
+    S.hh = await api.household();
+    if (!S.hh) {
+      const join = localStorage.getItem("pendingJoin");
+      if (join) { try { S.hh = await api.joinHousehold(join); localStorage.removeItem("pendingJoin"); } catch { localStorage.removeItem("pendingJoin"); } }
+    }
+    if (!S.hh) return setupScreen();
+    await start();
+  } catch (e) {
+    console.error(e); showScreen(h("h1", null, "Hups"), h("p", null, "Yhteys taustapalveluun epäonnistui: " + (e.message || e)),
+      h("button", { class: "primary", type: "button", onclick: () => location.reload() }, "Yritä uudelleen"));
+  }
+}
+
+/* ------------------------------------------------------------------ wiring */
+const joinParam = new URLSearchParams(location.search).get("join");
+if (joinParam) { localStorage.setItem("pendingJoin", joinParam); history.replaceState(null, "", location.pathname); }
+
+$("#addForm").addEventListener("submit", (e) => {
+  e.preventDefault(); const i = $("#addInput");
+  const names = i.value.split(/[,;\n]/); i.value = ""; renderSuggest(); addNames(names); i.focus();
+});
+$("#addInput").addEventListener("input", renderSuggest);
+$("#pastSearch").addEventListener("input", renderPast);
+$("#pastEdit").onclick = () => { S.pastEdit = !S.pastEdit; renderPast(); };
+$("#layoutBtn").onclick = openLayouts;
+$("#historyBtn").onclick = openHistory;
+$("#settingsBtn").onclick = openSettings;
+$("#finishBtn").onclick = finishShopping;
+const setTab = (t) => { S.tab = t; $("#main").dataset.tab = t; $("#tabList").classList.toggle("on", t === "list"); $("#tabPast").classList.toggle("on", t === "past"); };
+$("#tabList").onclick = () => setTab("list");
+$("#tabPast").onclick = () => setTab("past");
+document.addEventListener("visibilitychange", () => { if (!document.hidden && S.hh && !pending) reload().catch(console.error); });
+
+if ("serviceWorker" in navigator && location.protocol.startsWith("http") && location.hostname !== "localhost") navigator.serviceWorker.register("sw.js").catch(() => {});
+boot();
