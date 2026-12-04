@@ -28,6 +28,8 @@ async function copy(text) {
   try { await navigator.clipboard.writeText(text); toast("Kopioitu"); }
   catch { toast("Kopioi käsin"); }
 }
+// Node.append ei litistä taulukoita eikä ohita null-arvoja (ne tulostuisivat tekstinä), joten litistetään itse.
+const appendAll = (root, ...kids) => root.append(...kids.flat(Infinity).filter((k) => k != null && k !== false));
 // Kutsukoodilla liittynyt vieras näytetään nimellä, ei keksityllä sähköpostilla.
 function userLabel() {
   const u = S.user; if (!u) return "";
@@ -287,7 +289,7 @@ function openLayouts() {
   load();
   openSheet("Kaupan järjestys", (root, ctx) => {
     const move = (i, dir) => { const c = draft.categories; [c[i], c[i + dir]] = [c[i + dir], c[i]]; ctx.redo(); };
-    root.append(
+    appendAll(root,
       h("p", { class: "hint" }, "Lista järjestyy sen mukaan, missä järjestyksessä osastot tulevat vastaan kaupassa. Tallenna eri kaupoille omat järjestykset."),
       h("div", { class: "field" }, h("label", null, "Kauppa"),
         h("select", { onchange: (e) => { sel = e.target.value; load(); ctx.redo(); } },
