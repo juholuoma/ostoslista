@@ -26,6 +26,7 @@ export async function makeSupabase(cfg) {
     async createHousehold(name) { ck(await sb.rpc("create_household", { p_name: name })); return api.household(); },
     async joinHousehold(code) { ck(await sb.rpc("join_household", { p_code: code })); return api.household(); },
     async renameHousehold(name) { ck(await sb.from("households").update({ name }).eq("id", hh.id)); },
+    async members() { return ck(await sb.rpc("household_members", { p_household: hh.id })); },
 
     async load() {
       const q = () => sb.from("lists").select("*").eq("household_id", hh.id).eq("status", "active").limit(1);
@@ -95,6 +96,7 @@ export function makeLocal() {
     async household() { return s.hh; },
     async createHousehold() { return s.hh; }, async joinHousehold() { return s.hh; },
     async renameHousehold(name) { s.hh.name = name; return done(); },
+    async members() { return [{ user_id: "demo", email: "demo (tämä laite)", joined_at: s.lists[0]?.created_at }]; },
     async load() {
       return done({ list: active(), items: s.items.filter((i) => i.list_id === active().id),
         memory: s.memory, layouts: s.layouts });

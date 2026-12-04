@@ -33,7 +33,7 @@ const fmtDate = (iso) => new Date(iso).toLocaleDateString("fi-FI", { weekday: "s
 /* -------------------------------------------------------------------- state */
 let api;
 const S = {
-  hh: null, list: null, items: [], memory: new Map(), layouts: [],
+  user: null, hh: null, list: null, items: [], memory: new Map(), layouts: [],
   layoutId: localStorage.getItem("layoutId"), tab: "list", pastEdit: false,
 };
 let pending = 0, reloadT;
@@ -92,19 +92,43 @@ function choose(title, text, options) {
 }
 
 /* ---------------------------------------------------------------- list ops */
-async function addNames(names) {
-  const have = new Set(S.items.filter((i) => !i.done).map((i) => nameKey(i.name)));
-  const add = [], mem = [];
-  for (const raw of names) {
+const clampQty = (n) => Math.max(1, Math.min(999, Math.round(Number(n)) || 1));
+const qtyOf = (it) => clampQty(it.quantity ?? 1);
+// "3 maitoa" -> { qty: 3, name: "maitoa" }. Ei tulkita mittayksiköitä ("500 g voita") määräksi.
+function parseQty(s) {
+  const m = s.trim().match(/^(\d{1,2})\s*(?:x|×|kpl)?\s+(?!(?:g|kg|mg|dl|cl|ml|l)\b)(.+)$/i);
+  return m ? { qty: Number(m[1]), name: m[2] } : { qty: 1, name: s };
+}
+// entries: merkkijonoja tai { name, qty }. Jos tuote on jo listalla (ostamatta), sen määrää kasvatetaan.
+async function addNames(entries) {
+  const open = new Map(S.items.filter((i) => !i.done).map((i) => [nameKey(i.name), i]));
+  const add = [], bump = [], mem = new Map();
+  for (const e of entries) {
+    const { name: raw, qty } = typeof e === "string" ? parseQty(e) : e;
     const name = cleanName(raw); if (!name) continue;
-    const k = nameKey(name); if (have.has(k)) continue; have.add(k);
-    add.push({ id: crypto.randomUUID(), list_id: S.list.id, name, emoji: null, category: null, done: false, done_at: null, source: "app", created_at: new Date().toISOString() });
+    const k = nameKey(name), q = clampQty(qty), ex = open.get(k);
+    if (ex) {
+      ex.quantity = clampQty(qtyOf(ex) + q);
+      if (!add.includes(ex) && !bump.includes(ex)) bump.push(ex);
+    } else {
+      const it = { id: crypto.randomUUID(), list_id: S.list.id, name, quantity: q, emoji: null, category: null, done: false, done_at: null, source: "app", created_at: new Date().toISOString() };
+      add.push(it); open.set(k, it);
+    }
     const m = S.memory.get(k) || { name_key: k, name, emoji: null, category: null, times: 0 };
-    m.times++; m.last_used = new Date().toISOString(); S.memory.set(k, m); mem.push(m);
+    m.times++; m.last_used = new Date().toISOString(); S.memory.set(k, m); mem.set(k, m);
   }
-  if (!add.length) return toast("Tuote on jo listalla");
+  if (!add.length && !bump.length) return;
   S.items.push(...add); render();
-  await run(async () => { await api.addItems(add); await api.upsertMemory(mem); });
+  if (!add.length && bump.length === 1) toast(`${bump[0].name} ×${bump[0].quantity}`);
+  await run(async () => {
+    if (add.length) await api.addItems(add);
+    for (const it of bump) await api.updateItem(it.id, { quantity: it.quantity });
+    await api.upsertMemory([...mem.values()]);
+  });
+}
+async function setQty(it, n) {
+  it.quantity = clampQty(n); render();
+  await run(() => api.updateItem(it.id, { quantity: it.quantity }));
 }
 async function toggleDone(it) {
   it.done = !it.done; it.done_at = it.done ? new Date().toISOString() : null; render();
@@ -140,6 +164,12 @@ function itemRow(it, { dim } = {}) {
     h("button", { class: "check", type: "button", "aria-label": it.done ? "Peru kuittaus" : "Kuittaa ostetuksi", onclick: () => toggleDone(it) }, h("i", null, "✓")),
     h("button", { class: "emo" + (r.custom ? "" : " auto"), type: "button", "aria-label": "Muokkaa tuotetta", onclick: () => editItem(it.id) }, r.emoji),
     h("button", { class: "name", type: "button", onclick: () => editItem(it.id) }, it.name, it.source === "email" ? h("span", { class: "badge" }, "  ✉️") : null),
+    it.done
+      ? (qtyOf(it) > 1 ? h("span", { class: "qtyfix" }, `×${qtyOf(it)}`) : null)
+      : h("div", { class: "qty" },
+          h("button", { class: "qbtn", type: "button", disabled: qtyOf(it) <= 1, "aria-label": "Vähennä määrää", onclick: () => setQty(it, qtyOf(it) - 1) }, "−"),
+          h("button", { class: "qnum", type: "button", "aria-label": `Määrä ${qtyOf(it)}, muokkaa`, onclick: () => editItem(it.id) }, String(qtyOf(it))),
+          h("button", { class: "qbtn", type: "button", "aria-label": "Lisää määrää", onclick: () => setQty(it, qtyOf(it) + 1) }, "+")),
     h("button", { class: "del", type: "button", "aria-label": "Poista", onclick: () => removeItem(it) }, "✕"));
 }
 function renderList() {
@@ -164,7 +194,7 @@ function renderList() {
 }
 function renderPast() {
   const q = nameKey($("#pastSearch").value || "");
-  const onList = new Set(S.items.filter((i) => !i.done).map((i) => nameKey(i.name)));
+  const onList = new Map(S.items.filter((i) => !i.done).map((i) => [nameKey(i.name), i]));
   const entries = [...S.memory.values()].filter((m) => !q || m.name_key.includes(q))
     .sort((a, b) => (b.times - a.times) || String(b.last_used).localeCompare(String(a.last_used)));
   const body = $("#pastBody"); body.replaceChildren();
@@ -177,10 +207,11 @@ function renderPast() {
     const ms = by.get(id); if (!ms) continue;
     body.append(h("div", { class: "group" }, h("h4", null, `${CAT[id].emoji} ${CAT[id].label}`),
       h("div", { class: "chips" }, ms.map((m) => {
-        const on = onList.has(m.name_key), e = resolve(m.name, m.emoji, m.category).emoji;
-        return h("button", { class: "chip" + (on ? " on" : ""), type: "button",
-          onclick: () => (S.pastEdit ? forget(m) : on ? toast("On jo listalla") : addNames([m.name])) },
-          e, " ", m.name, on && !S.pastEdit ? " ✓" : "", S.pastEdit ? h("span", { class: "x" }, "✕") : null);
+        const cur = onList.get(m.name_key), on = !!cur, e = resolve(m.name, m.emoji, m.category).emoji;
+        const mark = on && !S.pastEdit ? (qtyOf(cur) > 1 ? ` ×${qtyOf(cur)}` : " ✓") : "";
+        return h("button", { class: "chip" + (on ? " on" : ""), type: "button", title: on ? "Napauta lisätäksesi määrää" : null,
+          onclick: () => (S.pastEdit ? forget(m) : addNames([{ name: m.name, qty: 1 }])) },
+          e, " ", m.name, mark, S.pastEdit ? h("span", { class: "x" }, "✕") : null);
       }))));
   }
 }
@@ -195,25 +226,29 @@ function renderSuggest() {
   [...S.memory.values()].filter((m) => m.name_key.includes(q) && !onList.has(m.name_key))
     .sort((a, b) => (b.name_key.startsWith(q) - a.name_key.startsWith(q)) || b.times - a.times).slice(0, 6)
     .forEach((m) => box.append(h("button", { class: "chip", type: "button",
-      onclick: () => { $("#addInput").value = ""; renderSuggest(); addNames([m.name]); } },
+      onclick: () => { $("#addInput").value = ""; renderSuggest(); addNames([{ name: m.name, qty: 1 }]); } },
       resolve(m.name, m.emoji, m.category).emoji, " ", m.name)));
 }
 function render() {
   $("#hhName").textContent = S.hh?.name || "Ostoslista";
   $("#layoutName").textContent = layout().name;
+  const who = $("#whoami"); who.hidden = !S.user?.email;
+  who.textContent = S.user?.email ? `👤 ${S.user.email}` : ""; who.title = S.user?.email ? `Kirjautunut: ${S.user.email}` : "";
   renderList(); renderPast();
 }
 
 /* ------------------------------------------------------------ item editing */
 function editItem(id) {
   const it = S.items.find((i) => i.id === id); if (!it) return;
-  const d = { name: it.name, emoji: it.emoji, category: it.category };
+  const d = { name: it.name, emoji: it.emoji, category: it.category, quantity: qtyOf(it) };
   openSheet("Muokkaa tuotetta", (root, ctx) => {
     const r = resolve(d.name, d.emoji, d.category);
     root.append(
       h("div", { class: "bigemo" }, r.emoji),
       h("div", { class: "field" }, h("label", null, "Nimi"),
         h("input", { value: d.name, maxlength: 80, oninput: (e) => (d.name = e.target.value) })),
+      h("div", { class: "field" }, h("label", null, "Määrä"),
+        h("input", { type: "number", inputmode: "numeric", min: 1, max: 999, step: 1, value: d.quantity, oninput: (e) => (d.quantity = clampQty(e.target.value)) })),
       h("div", { class: "field" }, h("label", null, "Emoji ", h("span", { class: "hint" }, d.emoji ? "(oma valinta)" : "(automaattinen)")),
         h("div", { class: "egrid" }, EMOJI_SET.map((em) => h("button", { type: "button", class: em === d.emoji ? "sel" : "", onclick: () => { d.emoji = em; ctx.redo(); } }, em))),
         h("div", { class: "btnrow" },
@@ -231,12 +266,12 @@ function editItem(id) {
 }
 async function saveItem(it, d) {
   const name = cleanName(d.name) || it.name;
-  Object.assign(it, { name, emoji: d.emoji, category: d.category });
+  Object.assign(it, { name, emoji: d.emoji, category: d.category, quantity: clampQty(d.quantity) });
   const k = nameKey(name);
   const m = S.memory.get(k) || { name_key: k, name, times: 1, last_used: new Date().toISOString() };
   m.emoji = d.emoji; m.category = d.category; S.memory.set(k, m);
   render();
-  await run(async () => { await api.updateItem(it.id, { name, emoji: d.emoji, category: d.category }); await api.upsertMemory([m]); });
+  await run(async () => { await api.updateItem(it.id, { name, emoji: d.emoji, category: d.category, quantity: it.quantity }); await api.upsertMemory([m]); });
 }
 
 /* ----------------------------------------------------------- store layouts */
@@ -285,8 +320,8 @@ async function openHistory() {
       const bought = its.filter((i) => i.done).length;
       root.append(h("details", { class: "hist" },
         h("summary", null, h("span", null, fmtDate(l.archived_at || l.created_at)), h("span", { class: "hint" }, `${bought}/${its.length} ostettu`)),
-        h("ul", null, its.map((i) => h("li", { class: i.done ? "" : "undone" }, resolve(i.name, i.emoji, i.category).emoji + " " + i.name))),
-        h("button", { class: "ghost", type: "button", style: "width:100%;margin-bottom:8px", onclick: () => { ctx.close(); addNames(its.map((i) => i.name)); } }, "Lisää kaikki nykyiselle listalle")));
+        h("ul", null, its.map((i) => h("li", { class: i.done ? "" : "undone" }, resolve(i.name, i.emoji, i.category).emoji + " " + i.name + (qtyOf(i) > 1 ? ` ×${qtyOf(i)}` : "")))),
+        h("button", { class: "ghost", type: "button", style: "width:100%;margin-bottom:8px", onclick: () => { ctx.close(); addNames(its.map((i) => ({ name: i.name, qty: qtyOf(i) }))); } }, "Lisää kaikki nykyiselle listalle")));
     }
   });
 }
@@ -297,7 +332,11 @@ function openSettings() {
     const inbox = cfg.INBOX_DOMAIN ? `${S.hh.inbox_token}@${cfg.INBOX_DOMAIN}` : null;
     const link = `${location.origin}${location.pathname}?join=${S.hh.invite_code}`;
     const rename = h("input", { value: S.hh.name, maxlength: 40 });
+    const membersBox = h("div", { class: "field" }, h("span", { class: "hint" }, "Ladataan…"));
     root.append(
+      h("div", { class: "field" }, h("label", null, "Kirjautunut käyttäjä"),
+        h("div", { class: "member" }, h("span", null, "👤"), h("span", { class: "em" }, S.user?.email || "tuntematon"))),
+      h("div", { class: "field" }, h("label", null, "Ruokakunnan jäsenet"), membersBox),
       h("div", { class: "field" }, h("label", null, "Ruokakunnan nimi"),
         h("div", { class: "copyrow" }, rename, h("button", { class: "ghost", type: "button", onclick: async () => {
           const n = cleanName(rename.value); if (!n) return; S.hh.name = n; render(); await run(() => api.renameHousehold(n)); toast("Nimi tallennettu"); } }, "Tallenna"))),
@@ -311,6 +350,12 @@ function openSettings() {
           : h("span", { class: "hint" }, api.demo ? "Ei käytössä demotilassa." : "Aseta INBOX_DOMAIN tiedostoon config.js (ks. README)."),
         h("span", { class: "hint" }, "Yksi tuote per rivi (tai pilkulla erotettuna) viestin tekstissä. Jos teksti on tyhjä, käytetään otsikkoa.")),
       h("button", { class: "ghost danger", type: "button", onclick: async () => { ctx.close(); await api.signOut(); location.reload(); } }, api.demo ? "Tyhjennä demotiedot" : "Kirjaudu ulos"));
+    api.members().then((ms) => {
+      membersBox.replaceChildren(...ms.map((m) => h("div", { class: "member" },
+        h("span", null, "👤"), h("span", { class: "em" }, m.email || "(ei sähköpostia)"),
+        m.user_id === S.user?.id ? h("span", { class: "me" }, "sinä") : null)),
+        h("span", { class: "hint" }, ms.length === 1 ? "1 jäsen" : `${ms.length} jäsentä`));
+    }).catch((e) => { console.error(e); membersBox.replaceChildren(h("span", { class: "hint" }, "Jäsenten lataus epäonnistui")); });
   });
 }
 
@@ -353,6 +398,7 @@ async function boot() {
     if (!api) api = cfg.SUPABASE_URL ? await makeSupabase(cfg) : makeLocal();
     const user = await api.user();
     if (!user) return loginScreen();
+    S.user = user;
     S.hh = await api.household();
     if (!S.hh) {
       const join = localStorage.getItem("pendingJoin");
