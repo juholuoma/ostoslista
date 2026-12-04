@@ -333,10 +333,42 @@ function openSettings() {
     const link = `${location.origin}${location.pathname}?join=${S.hh.invite_code}`;
     const rename = h("input", { value: S.hh.name, maxlength: 40 });
     const membersBox = h("div", { class: "field" }, h("span", { class: "hint" }, "Ladataan…"));
+    const pendingBox = h("div", { class: "field" });
+    const addEmail = h("input", { type: "email", placeholder: "henkilo@example.com", autocomplete: "off", inputmode: "email" });
+    const addMsg = h("span", { class: "hint" });
+    const refreshMembers = async () => {
+      try {
+        const [ms, ps] = await Promise.all([api.members(), api.pendingMembers()]);
+        membersBox.replaceChildren(...ms.map((m) => h("div", { class: "member" },
+          h("span", null, "👤"), h("span", { class: "em" }, m.email || "(ei sähköpostia)"),
+          m.user_id === S.user?.id ? h("span", { class: "me" }, "sinä") : null)),
+          h("span", { class: "hint" }, ms.length === 1 ? "1 jäsen" : `${ms.length} jäsentä`));
+        pendingBox.replaceChildren(...ps.map((p) => h("div", { class: "member" },
+          h("span", null, "⏳"), h("span", { class: "em" }, p.email), h("span", { class: "me" }, "liittyy kirjautuessaan"),
+          h("button", { class: "del", type: "button", "aria-label": `Peruuta: ${p.email}`, onclick: async () => {
+            try { await api.removePending(p.email); } catch (e) { console.error(e); toast("Peruutus epäonnistui"); }
+            refreshMembers(); } }, "✕"))));
+      } catch (e) { console.error(e); membersBox.replaceChildren(h("span", { class: "hint" }, "Jäsenten lataus epäonnistui")); }
+    };
+    const submitAdd = async (e) => {
+      e.preventDefault();
+      const email = addEmail.value.trim().toLowerCase();
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { addMsg.textContent = "Tarkista sähköpostiosoite"; return; }
+      addMsg.textContent = "Lisätään…";
+      try {
+        await api.addMember(email); addEmail.value = "";
+        addMsg.textContent = "Lisätty. Jos henkilöllä ei ole vielä tunnusta, hän liittyy automaattisesti kirjautuessaan tällä osoitteella.";
+        await refreshMembers();
+      } catch (err) { console.error(err); addMsg.textContent = "Lisääminen epäonnistui"; }
+    };
     root.append(
       h("div", { class: "field" }, h("label", null, "Kirjautunut käyttäjä"),
         h("div", { class: "member" }, h("span", null, "👤"), h("span", { class: "em" }, S.user?.email || "tuntematon"))),
-      h("div", { class: "field" }, h("label", null, "Ruokakunnan jäsenet"), membersBox),
+      h("div", { class: "field" }, h("label", null, "Ruokakunnan jäsenet"), membersBox, pendingBox),
+      h("form", { class: "field", onsubmit: submitAdd },
+        h("label", null, "Lisää jäsen sähköpostilla (ei kutsua)"),
+        h("div", { class: "copyrow" }, addEmail, h("button", { class: "ghost", type: "submit" }, "Lisää")),
+        addMsg),
       h("div", { class: "field" }, h("label", null, "Ruokakunnan nimi"),
         h("div", { class: "copyrow" }, rename, h("button", { class: "ghost", type: "button", onclick: async () => {
           const n = cleanName(rename.value); if (!n) return; S.hh.name = n; render(); await run(() => api.renameHousehold(n)); toast("Nimi tallennettu"); } }, "Tallenna"))),
@@ -350,12 +382,7 @@ function openSettings() {
           : h("span", { class: "hint" }, api.demo ? "Ei käytössä demotilassa." : "Aseta INBOX_DOMAIN tiedostoon config.js (ks. README)."),
         h("span", { class: "hint" }, "Yksi tuote per rivi (tai pilkulla erotettuna) viestin tekstissä. Jos teksti on tyhjä, käytetään otsikkoa.")),
       h("button", { class: "ghost danger", type: "button", onclick: async () => { ctx.close(); await api.signOut(); location.reload(); } }, api.demo ? "Tyhjennä demotiedot" : "Kirjaudu ulos"));
-    api.members().then((ms) => {
-      membersBox.replaceChildren(...ms.map((m) => h("div", { class: "member" },
-        h("span", null, "👤"), h("span", { class: "em" }, m.email || "(ei sähköpostia)"),
-        m.user_id === S.user?.id ? h("span", { class: "me" }, "sinä") : null)),
-        h("span", { class: "hint" }, ms.length === 1 ? "1 jäsen" : `${ms.length} jäsentä`));
-    }).catch((e) => { console.error(e); membersBox.replaceChildren(h("span", { class: "hint" }, "Jäsenten lataus epäonnistui")); });
+    refreshMembers();
   });
 }
 

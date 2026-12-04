@@ -20,9 +20,17 @@ export async function makeSupabase(cfg) {
     async signOut() { channel && sb.removeChannel(channel); channel = null; await sb.auth.signOut(); hh = null; },
 
     async household() {
-      hh = ck(await sb.from("households").select("*").order("created_at").limit(1))[0] ?? null;
+      // Jos joku on lisännyt tämän sähköpostin ruokakuntaan ennen ensimmäistä kirjautumista, liitytään nyt.
+      await sb.rpc("claim_pending_memberships");
+      const uid = (await sb.auth.getSession()).data.session?.user?.id;
+      // Käytetään uusinta jäsenyyttä, jotta toisen ruokakuntaan lisätty näkee sen heti.
+      const m = ck(await sb.from("members").select("household_id").eq("user_id", uid).order("created_at", { ascending: false }).limit(1))[0];
+      hh = m ? ck(await sb.from("households").select("*").eq("id", m.household_id).limit(1))[0] ?? null : null;
       return hh;
     },
+    async addMember(email) { ck(await sb.rpc("add_member", { p_household: hh.id, p_email: email })); },
+    async pendingMembers() { return ck(await sb.from("pending_members").select("email").eq("household_id", hh.id).order("created_at")); },
+    async removePending(email) { ck(await sb.from("pending_members").delete().eq("household_id", hh.id).eq("email", email)); },
     async createHousehold(name) { ck(await sb.rpc("create_household", { p_name: name })); return api.household(); },
     async joinHousehold(code) { ck(await sb.rpc("join_household", { p_code: code })); return api.household(); },
     async renameHousehold(name) { ck(await sb.from("households").update({ name }).eq("id", hh.id)); },
@@ -96,6 +104,9 @@ export function makeLocal() {
     async household() { return s.hh; },
     async createHousehold() { return s.hh; }, async joinHousehold() { return s.hh; },
     async renameHousehold(name) { s.hh.name = name; return done(); },
+    async addMember(email) { s.pending = [...(s.pending || []), { email: email.trim().toLowerCase() }]; return done(); },
+    async pendingMembers() { return s.pending || []; },
+    async removePending(email) { s.pending = (s.pending || []).filter((p) => p.email !== email); return done(); },
     async members() { return [{ user_id: "demo", email: "demo (tämä laite)", joined_at: s.lists[0]?.created_at }]; },
     async load() {
       return done({ list: active(), items: s.items.filter((i) => i.list_id === active().id),
