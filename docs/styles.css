@@ -111,6 +111,11 @@ dialog#sheet::backdrop { background: #0007; }
 .copyrow { display: flex; gap: 8px; }
 .copyrow input { flex: 1; min-width: 0; }
 .hint { color: var(--muted); font-size: 14px; }
+.hhbtn { font: inherit; color: inherit; background: none; border: 0; padding: 0; text-align: left; cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hhbtn::after { content: " ▾"; font-size: .7em; color: var(--muted); }
+.hhrow { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px; min-height: 48px; }
+.hhrow.cur { border-color: var(--accent); }
+.hhrow .em { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .who { color: var(--muted); font-size: 12px; max-width: 52vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .brand > div { min-width: 0; }
 .member { display: flex; align-items: center; gap: 8px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }

@@ -3,6 +3,7 @@ import { DEFAULT_ORDER } from "./dict.js";
 
 const ck = (r) => { if (r.error) throw r.error; return r.data; };
 const nowIso = () => new Date().toISOString();
+const HH_KEY = "householdId";
 
 /* ----------------------------------------------------------------- Supabase */
 export async function makeSupabase(cfg) {
@@ -19,20 +20,27 @@ export async function makeSupabase(cfg) {
     async verify(email, token) { ck(await sb.auth.verifyOtp({ email, token, type: "email" })); },
     async signOut() { channel && sb.removeChannel(channel); channel = null; await sb.auth.signOut(); hh = null; },
 
+    // Käyttäjällä voi olla useita ruokakuntia. Valittu ruokakunta muistetaan selaimessa (localStorage).
     async household() {
       // Jos joku on lisännyt tämän sähköpostin ruokakuntaan ennen ensimmäistä kirjautumista, liitytään nyt.
-      await sb.rpc("claim_pending_memberships");
+      const claimed = (await sb.rpc("claim_pending_memberships")).data || 0;
       const uid = (await sb.auth.getSession()).data.session?.user?.id;
-      // Käytetään uusinta jäsenyyttä, jotta toisen ruokakuntaan lisätty näkee sen heti.
-      const m = ck(await sb.from("members").select("household_id").eq("user_id", uid).order("created_at", { ascending: false }).limit(1))[0];
-      hh = m ? ck(await sb.from("households").select("*").eq("id", m.household_id).limit(1))[0] ?? null : null;
+      const ms = ck(await sb.from("members").select("household_id").eq("user_id", uid).order("created_at", { ascending: false }));
+      if (!ms.length) { hh = null; return null; }
+      const stored = localStorage.getItem(HH_KEY);
+      // Uusi jäsenyys (juuri lisätty) valitaan heti, muuten pidetään aiemmin valittu.
+      const id = claimed === 0 && ms.some((m) => m.household_id === stored) ? stored : ms[0].household_id;
+      localStorage.setItem(HH_KEY, id);
+      hh = ck(await sb.from("households").select("*").eq("id", id).limit(1))[0] ?? null;
       return hh;
     },
+    async households() { return ck(await sb.from("households").select("id, name").order("created_at")); },
+    async switchHousehold(id) { localStorage.setItem(HH_KEY, id); return api.household(); },
     async addMember(email) { ck(await sb.rpc("add_member", { p_household: hh.id, p_email: email })); },
     async pendingMembers() { return ck(await sb.from("pending_members").select("email").eq("household_id", hh.id).order("created_at")); },
     async removePending(email) { ck(await sb.from("pending_members").delete().eq("household_id", hh.id).eq("email", email)); },
-    async createHousehold(name) { ck(await sb.rpc("create_household", { p_name: name })); return api.household(); },
-    async joinHousehold(code) { ck(await sb.rpc("join_household", { p_code: code })); return api.household(); },
+    async createHousehold(name) { return api.switchHousehold(ck(await sb.rpc("create_household", { p_name: name }))); },
+    async joinHousehold(code) { return api.switchHousehold(ck(await sb.rpc("join_household", { p_code: code }))); },
     async renameHousehold(name) { ck(await sb.from("households").update({ name }).eq("id", hh.id)); },
     async members() { return ck(await sb.rpc("household_members", { p_household: hh.id })); },
 
@@ -102,6 +110,8 @@ export function makeLocal() {
     async user() { return { id: "demo", email: "demo" }; },
     async sendCode() {}, async verify() {}, async signOut() { s = fresh(); save(); },
     async household() { return s.hh; },
+    async households() { return [{ id: s.hh.id, name: s.hh.name }]; },
+    async switchHousehold() { return s.hh; },
     async createHousehold() { return s.hh; }, async joinHousehold() { return s.hh; },
     async renameHousehold(name) { s.hh.name = name; return done(); },
     async addMember(email) { s.pending = [...(s.pending || []), { email: email.trim().toLowerCase() }]; return done(); },

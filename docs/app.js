@@ -326,6 +326,37 @@ async function openHistory() {
   });
 }
 
+/* -------------------------------------------------------------- households */
+async function switchTo(fn, okMsg) {
+  try {
+    S.hh = await fn(); S.pastEdit = false;
+    dlg.close(); await start(); if (okMsg) toast(okMsg(S.hh));
+  } catch (e) {
+    console.error(e);
+    toast(/invalid invite/.test(e.message || "") ? "Kutsukoodi ei kelpaa" : "Ruokakunnan vaihto epäonnistui");
+  }
+}
+async function openHouseholds() {
+  let list = [];
+  try { list = await api.households(); } catch (e) { console.error(e); return toast("Ruokakuntien lataus epäonnistui"); }
+  openSheet("Ruokakunnat", (root) => {
+    const name = h("input", { placeholder: "Esim. Mökki", maxlength: 40 });
+    const code = h("input", { placeholder: "Kutsukoodi", autocapitalize: "none", autocomplete: "off" });
+    root.append(
+      h("div", { class: "field" }, h("label", null, list.length === 1 ? "Ruokakuntasi" : `Ruokakuntasi (${list.length})`),
+        list.map((x) => h("button", { class: "hhrow" + (x.id === S.hh.id ? " cur" : ""), type: "button",
+          onclick: () => (x.id === S.hh.id ? dlg.close() : switchTo(() => api.switchHousehold(x.id), (hh) => `Ruokakunta: ${hh.name}`)) },
+          h("span", null, "🏠"), h("span", { class: "em" }, x.name), x.id === S.hh.id ? h("span", { class: "me" }, "käytössä") : null))),
+      h("form", { class: "field", onsubmit: (e) => { e.preventDefault(); switchTo(() => api.createHousehold(name.value), (hh) => `Luotu: ${hh.name}`); } },
+        h("label", null, "Luo uusi ruokakunta"),
+        h("div", { class: "copyrow" }, name, h("button", { class: "ghost", type: "submit" }, "Luo"))),
+      h("form", { class: "field", onsubmit: (e) => { e.preventDefault(); if (code.value.trim()) switchTo(() => api.joinHousehold(code.value), (hh) => `Liitytty: ${hh.name}`); } },
+        h("label", null, "Liity toiseen ruokakuntaan kutsukoodilla"),
+        h("div", { class: "copyrow" }, code, h("button", { class: "ghost", type: "submit" }, "Liity"))),
+      h("p", { class: "hint" }, "Kullakin ruokakunnalla on oma lista, omat aiemmin ostetut ja omat kaupan järjestykset. Voit myös pyytää jäsentä lisäämään sinut sähköpostilla."));
+  });
+}
+
 /* ---------------------------------------------------------------- settings */
 function openSettings() {
   openSheet("Ruokakunta & asetukset", (root, ctx) => {
@@ -426,11 +457,10 @@ async function boot() {
     const user = await api.user();
     if (!user) return loginScreen();
     S.user = user;
-    S.hh = await api.household();
-    if (!S.hh) {
-      const join = localStorage.getItem("pendingJoin");
-      if (join) { try { S.hh = await api.joinHousehold(join); localStorage.removeItem("pendingJoin"); } catch { localStorage.removeItem("pendingJoin"); } }
-    }
+    // Kutsulinkki liittää aina, myös jos käyttäjällä on jo toinen ruokakunta.
+    const join = localStorage.getItem("pendingJoin");
+    if (join) { try { S.hh = await api.joinHousehold(join); } catch (e) { console.error(e); } localStorage.removeItem("pendingJoin"); }
+    if (!S.hh) S.hh = await api.household();
     if (!S.hh) return setupScreen();
     await start();
   } catch (e) {
@@ -450,6 +480,7 @@ $("#addForm").addEventListener("submit", (e) => {
 $("#addInput").addEventListener("input", renderSuggest);
 $("#pastSearch").addEventListener("input", renderPast);
 $("#pastEdit").onclick = () => { S.pastEdit = !S.pastEdit; renderPast(); };
+$("#hhName").onclick = openHouseholds;
 $("#layoutBtn").onclick = openLayouts;
 $("#historyBtn").onclick = openHistory;
 $("#settingsBtn").onclick = openSettings;
