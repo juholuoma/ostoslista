@@ -3,3 +3,6 @@ verify_jwt = false
 
 [functions.join-with-code]
 verify_jwt = false
+
+[functions.sign-up]
+verify_jwt = false

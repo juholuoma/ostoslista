@@ -17,7 +17,11 @@ export async function makeSupabase(cfg) {
     demo: false,
     async user() { const { data } = await sb.auth.getSession(); return data.session?.user ?? null; },
     async sendCode(email) { ck(await sb.auth.signInWithOtp({ email, options: { shouldCreateUser: true } })); },
-    async verify(email, token) { ck(await sb.auth.verifyOtp({ email, token, type: "email" })); },
+    async verify(email, token) {
+      ck(await sb.auth.verifyOtp({ email, token, type: "email" }));
+      // Koodilla kirjautuminen todistaa, että sähköpostilaatikko on käyttäjän: poistetaan "vahvistamaton"-merkintä.
+      await sb.rpc("confirm_email_via_otp");
+    },
     // Kirjautuminen kutsukoodilla ilman sähköpostia: edge function luo vierastunnuksen ja liittää sen ruokakuntaan.
     async guestSignIn(payload) {
       const res = await fetch(`${cfg.SUPABASE_URL}/functions/v1/join-with-code`, {
@@ -32,9 +36,16 @@ export async function makeSupabase(cfg) {
     joinWithCode(code, name) { return api.guestSignIn({ code, name }); },
     // Perinteinen sähköposti + salasana. Palauttaa true, jos istunto syntyi heti (sähköpostin vahvistus ei ole päällä).
     async signInPassword(email, password) { ck(await sb.auth.signInWithPassword({ email, password })); },
-    async signUp(email, password) {
-      const d = ck(await sb.auth.signUp({ email, password, options: { emailRedirectTo: location.origin + location.pathname } }));
-      return !!d.session;
+    // Luo tunnuksen ja ruokakunnan yhdellä kertaa ilman vahvistussähköpostia, ja kirjaa sisään.
+    async signUp(email, password, household) {
+      const res = await fetch(`${cfg.SUPABASE_URL}/functions/v1/sign-up`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", apikey: cfg.SUPABASE_ANON_KEY },
+        body: JSON.stringify({ email, password, household }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || "signup_failed");
+      ck(await sb.auth.signInWithPassword({ email, password }));
     },
     async setPassword(password) { ck(await sb.auth.updateUser({ password })); },
     async signOut() { channel && sb.removeChannel(channel); channel = null; await sb.auth.signOut(); hh = null; },

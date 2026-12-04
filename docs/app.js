@@ -449,11 +449,16 @@ function loginScreen() {
   const err = h("div", { class: "err" }), note = h("div", { class: "hint" });
   const email = h("input", { type: "email", placeholder: "sähköpostiosoite", autocomplete: "email", inputmode: "email" });
   const password = h("input", { type: "password", placeholder: "salasana (vähintään 8 merkkiä)", autocomplete: "current-password" });
+  const hhName = h("input", { placeholder: "Ruokakunnan nimi (kun luot uuden)", maxlength: 40, autocomplete: "off" });
   const authErr = (m = "") => {
     if (/invalid login credentials/i.test(m)) return "Väärä sähköposti tai salasana";
     if (/email not confirmed/i.test(m)) return "Vahvista ensin sähköpostisi: avaa viestissä oleva linkki ja kirjaudu sitten.";
     if (/rate limit/i.test(m)) return "Sähköpostien lähetysraja on täynnä. Yritä myöhemmin uudelleen tai jatka alla ilman sähköpostia.";
-    if (/already registered|already been registered/i.test(m)) return "Tällä sähköpostilla on jo tunnus. Kirjaudu sisään.";
+    if (/email_taken|already registered|already been registered/i.test(m)) return "Tällä sähköpostilla on jo tunnus. Kirjaudu sisään tai käytä sähköpostikoodia.";
+    if (/too_many_requests/.test(m)) return "Liian monta uutta tunnusta juuri nyt. Yritä myöhemmin uudelleen.";
+    if (/invalid_email/.test(m)) return "Tarkista sähköpostiosoite";
+    if (/invalid_password/.test(m)) return "Salasanassa on oltava 8–72 merkkiä";
+    if (/signup_failed|create_failed/.test(m)) return "Ruokakunnan luonti epäonnistui. Yritä uudelleen.";
     if (/password/i.test(m) && /(short|least|weak|character)/i.test(m)) return "Salasana on liian lyhyt tai heikko";
     return m || "Jokin meni pieleen";
   };
@@ -486,11 +491,10 @@ function loginScreen() {
   const signIn = () => go(async () => { if (!needCreds()) return; await api.signInPassword(email.value.trim(), password.value); await boot(); });
   const signUp = () => go(async () => {
     if (!needCreds()) return;
-    const signedIn = await api.signUp(email.value.trim(), password.value);
-    if (signedIn) return boot();
-    note.textContent = "Tunnus luotu. Vahvista sähköpostisi viestissä olevasta linkistä ja kirjaudu sitten sisään salasanallasi, niin pääset nimeämään ruokakuntasi.";
+    await api.signUp(email.value.trim(), password.value, hhName.value);
+    await boot();
   });
-  form.append(email, password,
+  form.append(email, password, hhName,
     h("button", { class: "primary", type: "submit" }, "Kirjaudu"),
     h("button", { class: "ghost", type: "button", onclick: signUp }, "Luo ruokakunta"));
   showScreen(h("div", { class: "logo" }, "🛒"), h("h1", null, "Ostoslista"), h("p", { class: "hint" }, "Kirjaudu sähköpostilla ja salasanalla tai luo uusi ruokakunta."), form, note, err,
