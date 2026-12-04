@@ -294,7 +294,7 @@ function render() {
   $("#hhName").textContent = S.hh?.name || "Ostoslista";
   $("#layoutName").textContent = layout().name;
   const who = $("#whoami"), label = userLabel(); who.hidden = !label;
-  who.textContent = label ? `👤 ${label}` : ""; who.title = label ? `Kirjautunut: ${label}` : "";
+  who.textContent = label; who.title = label ? `Kirjautunut: ${label}` : "";
   renderList(); renderPast();
 }
 
@@ -744,10 +744,10 @@ function loginScreen() {
   form.append(email, password, hhName,
     h("button", { class: "primary", type: "submit" }, "Kirjaudu"),
     h("button", { class: "ghost", type: "button", onclick: signUp }, "Luo ruokakunta"));
-  showScreen(h("div", { class: "logo" }, "🛒"), h("h1", null, "Ostoslista"), h("p", { class: "hint" }, "Kirjaudu sähköpostilla ja salasanalla tai luo uusi ruokakunta."), form, note, err,
+  showScreen(h("img", { class: "logo", src: "icon.svg", alt: "" }), h("h1", null, "Ostoslista"), h("p", { class: "hint" }, "Kirjaudu sähköpostilla ja salasanalla tai luo uusi ruokakunta."), form, note, err,
     h("div", { class: "or" }, "tai ilman salasanaa"),
     h("button", { class: "ghost", type: "button", onclick: () => go(async () => { const a = email.value.trim(); if (!a) { err.textContent = "Kirjoita sähköpostiosoite ylös"; return; } await api.sendCode(a); stepCode(a); }) }, "Lähetä kirjautumiskoodi sähköpostiin"),
-    h("p", { class: "hint" }, "Unohtuiko salasana? Kirjaudu koodilla ja aseta uusi salasana asetuksissa (⚙️)."),
+    h("p", { class: "hint" }, "Unohtuiko salasana? Kirjaudu koodilla ja aseta uusi salasana asetuksista."),
     h("div", { class: "or" }, "tai ilman sähköpostia"), guestName,
     code, h("button", { class: "ghost", type: "button", onclick: goCode }, "Jatka kutsukoodilla"),
     h("p", { class: "hint" }, "Ilman sähköpostia kirjautuminen säilyy vain tällä laitteella. Jos selaimen tiedot tyhjenevät, takaisin pääsee vain ruokakunnan kutsukoodilla."));

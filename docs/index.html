@@ -3,7 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#2f8f5b">
+  <meta name="theme-color" content="#f4f2ec" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0f1311" media="(prefers-color-scheme: dark)">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Ostoslista">
@@ -19,16 +20,25 @@
   <div id="app" hidden>
     <header class="top">
       <div class="brand">
-        <span class="logo">🛒</span>
-        <div>
+        <img class="logo" src="icon.svg" alt="" width="44" height="44">
+        <div class="titles">
           <h1><button id="hhName" class="hhbtn" type="button" aria-label="Vaihda ruokakuntaa">Ostoslista</button></h1>
-          <button id="layoutBtn" class="linkish" type="button">🏬 <span id="layoutName">Oletusjärjestys</span></button>
-          <div id="whoami" class="who" hidden></div>
+          <div class="sub">
+            <button id="layoutBtn" class="tag" type="button" title="Kaupan järjestys">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8l2-4.5h14L21 8a3 3 0 0 1-6 0a3 3 0 0 1-6 0a3 3 0 0 1-6 0z"/><path d="M5 11v9h14v-9"/><path d="M10 20v-5h4v5"/></svg>
+              <span id="layoutName">Oletusjärjestys</span>
+            </button>
+            <span id="whoami" class="who" hidden></span>
+          </div>
         </div>
       </div>
       <div class="actions">
-        <button id="historyBtn" class="icon" type="button" aria-label="Vanhat listat" title="Vanhat listat">🕘</button>
-        <button id="settingsBtn" class="icon" type="button" aria-label="Asetukset" title="Asetukset">⚙️</button>
+        <button id="historyBtn" class="icon" type="button" aria-label="Vanhat listat" title="Vanhat listat">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.2 2"/></svg>
+        </button>
+        <button id="settingsBtn" class="icon" type="button" aria-label="Asetukset" title="Asetukset">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></svg>
+        </button>
       </div>
     </header>
 
@@ -43,7 +53,7 @@
       <section id="listPane" aria-label="Aktiivinen lista">
         <label class="listHead" title="Napauta muokataksesi listan nimeä">
           <input id="listName" type="text" maxlength="60" placeholder="Ostoslista" aria-label="Listan nimi" enterkeyhint="done" autocomplete="off" autocapitalize="sentences">
-          <span class="pen" aria-hidden="true">✎</span>
+          <span class="pen" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg></span>
         </label>
         <form id="addForm" autocomplete="off">
           <input id="addInput" type="text" enterkeyhint="done" placeholder="Lisää tuote…" maxlength="80" autocapitalize="sentences">

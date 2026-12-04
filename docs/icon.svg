@@ -1,1 +1,15 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="112" fill="#2f8f5b"/><text x="256" y="350" font-size="280" text-anchor="middle">🛒</text></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#43b97c"/>
+      <stop offset="1" stop-color="#1f7448"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#bg)"/>
+  <g fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M104 132h50l42 200h178l38-138H168" stroke-width="32"/>
+    <path d="M240 262l32 30 64-66" stroke-width="30"/>
+  </g>
+  <circle cx="222" cy="394" r="26" fill="#fff"/>
+  <circle cx="350" cy="394" r="26" fill="#fff"/>
+</svg>
