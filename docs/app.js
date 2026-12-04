@@ -41,17 +41,32 @@ const fmtDate =(iso) => new Date(iso).toLocaleDateString("fi-FI", { weekday: "sh
 /* -------------------------------------------------------------------- state */
 let api;
 const S = {
-  user: null, hh: null, list: null, items: [], memory: new Map(), layouts: [],
+  user: null, hh: null, list: null, cats: [], items: [], memory: new Map(), layouts: [],
   layoutId: localStorage.getItem("layoutId"), tab: "list", pastEdit: false,
 };
 let pending = 0, reloadT;
 
+// Tuoteryhmät: sisäänrakennetut (dict.js) + kotitalouden omat ja muokkaukset (taulu categories).
+let catList = CATS.map((c) => ({ ...c, builtin: true })), catMap = new Map(catList.map((c) => [c.id, c]));
+function rebuildCats() {
+  const over = new Map(S.cats.map((c) => [c.key, c]));
+  const base = CATS.filter((c) => !over.get(c.id)?.deleted).map((c) => {
+    const o = over.get(c.id); return { id: c.id, label: o?.label || c.label, emoji: o?.emoji || c.emoji, builtin: true };
+  });
+  const custom = S.cats.filter((c) => !CAT[c.key] && !c.deleted)
+    .sort((a, b) => String(a.created_at || "").localeCompare(String(b.created_at || "")))
+    .map((c) => ({ id: c.key, label: c.label, emoji: c.emoji, builtin: false }));
+  catList = [...base, ...custom]; catMap = new Map(catList.map((c) => [c.id, c]));
+}
+const catOf = (id) => catMap.get(id) || catMap.get("muu");
+// Järjestys: tunnetut ryhmät annetussa järjestyksessä, puuttuvat (uudet) loppuun, poistetut pois.
+const normOrder = (ids) => { const known = ids.filter((id) => catMap.has(id)); return [...known, ...catList.map((c) => c.id).filter((id) => !known.includes(id))]; };
 const layout = () => S.layouts.find((l) => l.id === S.layoutId) || S.layouts[0] || { id: null, name: "Oletusjärjestys", categories: DEFAULT_ORDER };
 function resolve(name, emoji, category) {
   const m = S.memory.get(nameKey(name)); const g = guess(name);
   return {
     emoji: emoji || m?.emoji || g?.emoji || "🛒",
-    cat: category || m?.category || g?.cat || "muu",
+    cat: [category, m?.category, g?.cat].find((c) => c && catMap.has(c)) || "muu",
     custom: !!(emoji || m?.emoji),
   };
 }
@@ -63,7 +78,7 @@ async function run(fn) {
   finally { pending--; }
 }
 function applyData(d) {
-  S.list = d.list; S.items = d.items; S.layouts = d.layouts;
+  S.list = d.list; S.items = d.items; S.layouts = d.layouts; S.cats = d.categories || []; rebuildCats();
   S.memory = new Map(d.memory.map((m) => [m.name_key, m]));
   if (!S.layouts.find((l) => l.id === S.layoutId)) S.layoutId = S.layouts[0]?.id ?? null;
 }
@@ -78,7 +93,8 @@ const dlg = $("#sheet");
 let sheetBuild = null;
 function openSheet(title, build) {
   sheetBuild = build; $("#sheetTitle").textContent = title;
-  const redo = () => { const b = $("#sheetBody"); b.replaceChildren(); sheetBuild(b, ctx); };
+  // A stale ctx (its sheet already closed or replaced by another) must not redraw anything.
+  const redo = () => { if (sheetBuild !== build) return; const b = $("#sheetBody"); b.replaceChildren(); build(b, ctx); };
   const ctx = { redo, close: () => dlg.close() };
   redo();
   if (!dlg.open) dlg.showModal();
@@ -186,12 +202,12 @@ function renderList() {
   if (!S.items.length) {
     body.append(h("div", { class: "empty" }, h("span", { class: "big" }, "🧺"), "Lista on tyhjä. Lisää jotain yllä tai napauta tuote oikealta ", h("b", null, "Aiemmin ostetut"), "-listasta."));
   }
-  const order = [...layout().categories, ...CATS.map((c) => c.id).filter((id) => !layout().categories.includes(id))];
+  const order = normOrder(layout().categories);
   const groups = new Map(order.map((id) => [id, []]));
   for (const it of open) groups.get(resolve(it.name, it.emoji, it.category).cat)?.push(it);
   for (const [id, its] of groups) {
     if (!its.length) continue;
-    body.append(h("div", { class: "group" }, h("h4", null, `${CAT[id].emoji} ${CAT[id].label}`),
+    body.append(h("div", { class: "group" }, h("h4", null, `${catOf(id).emoji} ${catOf(id).label}`),
       h("div", { class: "card" }, its.map((it) => itemRow(it)))));
   }
   if (done.length) body.append(h("div", { class: "group" }, h("h4", null, `✔ Ostettu (${done.length})`),
@@ -208,12 +224,12 @@ function renderPast() {
   const body = $("#pastBody"); body.replaceChildren();
   $("#pastEdit").textContent = S.pastEdit ? "Valmis" : "Muokkaa";
   if (!entries.length) return body.append(h("p", { class: "hint" }, q ? "Ei osumia." : "Kaikki listalle lisätyt tuotteet tallentuvat tänne, niin ne on helppo lisätä uudelleen."));
-  const order = [...layout().categories, ...CATS.map((c) => c.id)];
+  const order = normOrder(layout().categories);
   const by = new Map();
   for (const m of entries) { const c = resolve(m.name, m.emoji, m.category).cat; (by.get(c) || by.set(c, []).get(c)).push(m); }
   for (const id of [...new Set(order)]) {
     const ms = by.get(id); if (!ms) continue;
-    body.append(h("div", { class: "group" }, h("h4", null, `${CAT[id].emoji} ${CAT[id].label}`),
+    body.append(h("div", { class: "group" }, h("h4", null, `${catOf(id).emoji} ${catOf(id).label}`),
       h("div", { class: "chips" }, ms.map((m) => {
         const cur = onList.get(m.name_key), on = !!cur, e = resolve(m.name, m.emoji, m.category).emoji;
         const mark = on && !S.pastEdit ? (qtyOf(cur) > 1 ? ` ×${qtyOf(cur)}` : " ✓") : "";
@@ -264,8 +280,8 @@ function editItem(id) {
           h("button", { class: "ghost", type: "button", onclick: () => { d.emoji = null; ctx.redo(); } }, "Automaattinen"))),
       h("div", { class: "field" }, h("label", null, "Osasto kaupassa"),
         h("select", { onchange: (e) => { d.category = e.target.value || null; } },
-          h("option", { value: "", selected: !d.category }, `Automaattinen (${CAT[guess(d.name)?.cat || "muu"].label})`),
-          CATS.map((c) => h("option", { value: c.id, selected: d.category === c.id }, `${c.emoji} ${c.label}`)))),
+          h("option", { value: "", selected: !d.category }, `Automaattinen (${catOf(guess(d.name)?.cat || "muu").label})`),
+          catList.map((c) => h("option", { value: c.id, selected: d.category === c.id }, `${c.emoji} ${c.label}`)))),
       h("p", { class: "hint" }, "Valinnat muistetaan tälle tuotteelle jatkossa."),
       h("div", { class: "btnrow" },
         h("button", { class: "ghost danger", type: "button", onclick: () => { ctx.close(); removeItem(it); } }, "Poista"),
@@ -282,22 +298,110 @@ async function saveItem(it, d) {
   await run(async () => { await api.updateItem(it.id, { name, emoji: d.emoji, category: d.category, quantity: it.quantity }); await api.upsertMemory([m]); });
 }
 
+// Vedä ja pudota: tartu kahvaan (⠿) ja vedä rivi uuteen kohtaan. Osoitin kaapataan säilölle, koska rivejä siirretään DOMissa.
+function makeSortable(container, onDone) {
+  container.addEventListener("pointerdown", (e) => {
+    const grip = e.target.closest?.(".grip"); if (!grip || !container.contains(grip)) return;
+    const row = grip.closest(".lrow"); e.preventDefault();
+    try { container.setPointerCapture(e.pointerId); } catch { /* ei aktiivista osoitinta (esim. testi) */ }
+    row.classList.add("dragging");
+    const move = (ev) => {
+      const y = ev.clientY, box = dlg.getBoundingClientRect();
+      if (y < box.top + 50) dlg.scrollTop -= 12; else if (y > box.bottom - 50) dlg.scrollTop += 12;
+      let before = null;
+      for (const sib of container.children) {
+        if (sib === row) continue;
+        const r = sib.getBoundingClientRect();
+        if (y < r.top + r.height / 2) { before = sib; break; }
+      }
+      if (before !== row.nextElementSibling) container.insertBefore(row, before);
+    };
+    const up = () => {
+      container.removeEventListener("pointermove", move); container.removeEventListener("pointerup", up); container.removeEventListener("pointercancel", up);
+      row.classList.remove("dragging");
+      onDone([...container.children].map((x) => x.dataset.id));
+    };
+    container.addEventListener("pointermove", move); container.addEventListener("pointerup", up); container.addEventListener("pointercancel", up);
+  });
+}
+
+/* ------------------------------------------------------------ product groups */
+// c = muokattava ryhmä (null = uusi). done({ added | removed }) palaa kutsujalle, joka avaa edellisen näkymän uudelleen.
+function editCategory(c, done) {
+  const isNew = !c;
+  const d = c ? { id: c.id, label: c.label, emoji: c.emoji, builtin: c.builtin }
+    : { id: "c_" + crypto.randomUUID().replace(/-/g, "").slice(0, 16), label: "", emoji: "🛒", builtin: false };
+  const err = h("div", { class: "err" });
+  openSheet(isNew ? "Uusi tuoteryhmä" : "Muokkaa tuoteryhmää", (root, ctx) => {
+    const labelIn = h("input", { value: d.label, maxlength: 40, placeholder: "Esim. Lemmikit", oninput: (e) => (d.label = e.target.value) });
+    appendAll(root,
+      h("div", { class: "bigemo" }, d.emoji),
+      h("div", { class: "field" }, h("label", null, "Nimi"), labelIn),
+      h("div", { class: "field" }, h("label", null, "Emoji"),
+        h("div", { class: "egrid" }, EMOJI_SET.map((em) => h("button", { type: "button", class: em === d.emoji ? "sel" : "", onclick: () => { d.emoji = em; ctx.redo(); } }, em))),
+        h("input", { placeholder: "…tai kirjoita oma emoji", maxlength: 8, onchange: (e) => { const v = e.target.value.trim(); if (v) { d.emoji = v; ctx.redo(); } } })),
+      err,
+      h("div", { class: "btnrow" },
+        h("button", { class: "primary", type: "button", onclick: save }, "Tallenna"),
+        h("button", { class: "ghost", type: "button", onclick: () => done() }, "Peruuta")),
+      !isNew && d.id !== "muu" ? h("button", { class: "ghost danger", type: "button", onclick: remove }, "Poista tuoteryhmä") : null,
+      !isNew && d.id !== "muu" ? h("p", { class: "hint" }, "Poistetun ryhmän tuotteet siirtyvät ryhmään Muut. Tuotteet eivät katoa.") : null);
+    if (isNew) labelIn.focus();
+  });
+  async function save() {
+    const label = cleanName(d.label).slice(0, 40);
+    if (!label) { err.textContent = "Anna ryhmälle nimi"; return; }
+    const row = { key: d.id, label, emoji: d.emoji || "🛒", deleted: false };
+    const i = S.cats.findIndex((x) => x.key === d.id);
+    if (i >= 0) S.cats[i] = { ...S.cats[i], ...row }; else S.cats.push({ ...row, created_at: new Date().toISOString() });
+    rebuildCats(); render(); done(isNew ? { added: d.id } : undefined);
+    await run(() => api.saveCategory(row));
+    toast("Tuoteryhmä tallennettu");
+  }
+  async function remove() {
+    const r = await choose("Poista tuoteryhmä", `Ryhmän "${d.label}" tuotteet siirtyvät ryhmään Muut.`,
+      [{ label: "Poista", value: "del", primary: true }, { label: "Peruuta", value: null }]);
+    if (r !== "del") return done();
+    const info = { key: d.id, label: d.label, emoji: d.emoji, builtin: d.builtin };
+    const i = S.cats.findIndex((x) => x.key === d.id);
+    if (d.builtin) { if (i >= 0) S.cats[i] = { ...S.cats[i], deleted: true }; else S.cats.push({ ...info, deleted: true, created_at: new Date().toISOString() }); }
+    else if (i >= 0) S.cats.splice(i, 1);
+    rebuildCats(); render(); done({ removed: d.id });
+    await run(() => api.deleteCategory(info));
+    toast("Tuoteryhmä poistettu");
+  }
+}
+
 /* ----------------------------------------------------------- store layouts */
-function openLayouts() {
-  let sel = layout().id, draft = null;
-  const load = () => { const l = S.layouts.find((x) => x.id === sel) || S.layouts[0]; draft = l ? { ...l, categories: [...l.categories] } : { id: null, name: "Uusi kauppa", categories: [...DEFAULT_ORDER] }; };
-  load();
+function openLayouts(init) {
+  let sel = init?.sel ?? layout().id, draft = init?.draft ?? null;
+  const load = () => {
+    const l = S.layouts.find((x) => x.id === sel) || S.layouts[0];
+    draft = l ? { ...l, categories: normOrder(l.categories) } : { id: null, name: "Uusi kauppa", categories: normOrder([...DEFAULT_ORDER]) };
+  };
+  if (draft) draft.categories = normOrder(draft.categories); else load();
+  const back = () => openLayouts({ sel, draft });
   openSheet("Kaupan järjestys", (root, ctx) => {
     const move = (i, dir) => { const c = draft.categories; [c[i], c[i + dir]] = [c[i + dir], c[i]]; ctx.redo(); };
+    const rows = h("div", { class: "lrows" }, draft.categories.map((id, i) => {
+      const c = catOf(id);
+      return h("div", { class: "lrow", "data-id": id },
+        h("button", { class: "grip", type: "button", title: "Vedä siirtääksesi", "aria-label": `Siirrä vetämällä: ${c.label}` }, "⠿"),
+        h("span", null, `${i + 1}. ${c.emoji} ${c.label}`),
+        h("button", { type: "button", "aria-label": `Muokkaa ryhmää: ${c.label}`, title: "Muokkaa tuoteryhmää",
+          onclick: () => editCategory(c, (r) => { if (r?.removed) draft.categories = draft.categories.filter((x) => x !== r.removed); back(); }) }, "✎"),
+        h("button", { type: "button", disabled: i === 0, "aria-label": "Ylös", onclick: () => move(i, -1) }, "▲"),
+        h("button", { type: "button", disabled: i === draft.categories.length - 1, "aria-label": "Alas", onclick: () => move(i, 1) }, "▼"));
+    }));
+    makeSortable(rows, (ids) => { draft.categories = ids; ctx.redo(); });
     appendAll(root,
-      h("p", { class: "hint" }, "Lista järjestyy sen mukaan, missä järjestyksessä osastot tulevat vastaan kaupassa. Tallenna eri kaupoille omat järjestykset."),
+      h("p", { class: "hint" }, "Lista järjestyy sen mukaan, missä järjestyksessä osastot tulevat vastaan kaupassa. Vedä ⠿-kahvasta tai käytä nuolia. Tallenna eri kaupoille omat järjestykset."),
       h("div", { class: "field" }, h("label", null, "Kauppa"),
         h("select", { onchange: (e) => { sel = e.target.value; load(); ctx.redo(); } },
           S.layouts.map((l) => h("option", { value: l.id, selected: l.id === sel }, l.name)))),
       h("div", { class: "field" }, h("label", null, "Nimi"), h("input", { value: draft.name, maxlength: 40, oninput: (e) => (draft.name = e.target.value) })),
-      draft.categories.map((id, i) => h("div", { class: "lrow" }, h("span", null, `${i + 1}. ${CAT[id].emoji} ${CAT[id].label}`),
-        h("button", { type: "button", disabled: i === 0, "aria-label": "Ylös", onclick: () => move(i, -1) }, "▲"),
-        h("button", { type: "button", disabled: i === draft.categories.length - 1, "aria-label": "Alas", onclick: () => move(i, 1) }, "▼"))),
+      rows,
+      h("button", { class: "ghost", type: "button", onclick: () => editCategory(null, (r) => { if (r?.added) draft.categories.push(r.added); back(); }) }, "＋ Lisää tuoteryhmä"),
       h("div", { class: "btnrow" },
         h("button", { class: "primary", type: "button", onclick: async () => { await persist(draft.id || crypto.randomUUID()); } }, "Tallenna ja käytä"),
         h("button", { class: "ghost", type: "button", onclick: async () => { await persist(crypto.randomUUID()); } }, "Tallenna uutena")),

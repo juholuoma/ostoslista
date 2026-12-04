@@ -81,12 +81,21 @@ export async function makeSupabase(cfg) {
         const ins = await sb.from("lists").insert({ household_id: hh.id }).select().single();
         list = ins.error ? ck(await q())[0] : ins.data; // lost a race with another member
       }
-      const [items, memory, layouts] = (await Promise.all([
+      const [items, memory, layouts, categories] = (await Promise.all([
         sb.from("items").select("*").eq("list_id", list.id).order("created_at"),
         sb.from("item_memory").select("*").eq("household_id", hh.id).order("times", { ascending: false }).limit(1500),
         sb.from("layouts").select("*").eq("household_id", hh.id).order("created_at"),
+        sb.from("categories").select("*").eq("household_id", hh.id).order("created_at"),
       ])).map(ck);
-      return { list, items, memory, layouts };
+      return { list, items, memory, layouts, categories };
+    },
+    // Tuoteryhmät: omat ryhmät (key "c_...") ja sisäänrakennettujen ryhmien muokkaukset / piilotukset.
+    async saveCategory(c) {
+      ck(await sb.from("categories").upsert({ household_id: hh.id, key: c.key, label: c.label, emoji: c.emoji, deleted: !!c.deleted }, { onConflict: "household_id,key" }));
+    },
+    async deleteCategory(c) {
+      if (c.builtin) return api.saveCategory({ ...c, deleted: true }); // sisäänrakennettu ryhmä piilotetaan
+      ck(await sb.from("categories").delete().eq("household_id", hh.id).eq("key", c.key));
     },
     async addItems(items) { ck(await sb.from("items").insert(items.map((i) => ({ ...i, household_id: hh.id })))); },
     async updateItem(id, patch) { ck(await sb.from("items").update(patch).eq("id", id)); },
@@ -111,7 +120,7 @@ export async function makeSupabase(cfg) {
     subscribe(cb) {
       channel && sb.removeChannel(channel);
       channel = sb.channel("hh-" + hh.id);
-      for (const table of ["items", "lists", "item_memory", "layouts"]) {
+      for (const table of ["items", "lists", "item_memory", "layouts", "categories"]) {
         channel.on("postgres_changes", { event: "*", schema: "public", table, filter: `household_id=eq.${hh.id}` }, cb);
       }
       channel.subscribe();
@@ -127,7 +136,7 @@ export function makeLocal() {
   const fresh = () => ({
     hh: { id: "demo", name: "Demo-ruokakunta", invite_code: "demo", inbox_token: "0000000000000000" },
     lists: [{ id: crypto.randomUUID(), name: "Ostoslista", status: "active", created_at: nowIso(), archived_at: null }],
-    items: [], memory: [],
+    items: [], memory: [], categories: [],
     layouts: [{ id: crypto.randomUUID(), name: "Oletusjärjestys", categories: [...DEFAULT_ORDER] }],
   });
   if (!s) s = fresh();
@@ -150,7 +159,18 @@ export function makeLocal() {
     async members() { return [{ user_id: "demo", email: "demo (tämä laite)", joined_at: s.lists[0]?.created_at }]; },
     async load() {
       return done({ list: active(), items: s.items.filter((i) => i.list_id === active().id),
-        memory: s.memory, layouts: s.layouts });
+        memory: s.memory, layouts: s.layouts, categories: s.categories || [] });
+    },
+    async saveCategory(c) {
+      s.categories = s.categories || [];
+      const i = s.categories.findIndex((x) => x.key === c.key);
+      const row = { created_at: nowIso(), ...(i >= 0 ? s.categories[i] : {}), key: c.key, label: c.label, emoji: c.emoji, deleted: !!c.deleted };
+      if (i >= 0) s.categories[i] = row; else s.categories.push(row);
+      return done();
+    },
+    async deleteCategory(c) {
+      if (c.builtin) return this.saveCategory({ ...c, deleted: true });
+      s.categories = (s.categories || []).filter((x) => x.key !== c.key); return done();
     },
     async addItems(items) { s.items.push(...items.map((i) => ({ ...i, household_id: "demo" }))); return done(); },
     async updateItem(id, patch) { Object.assign(s.items.find((i) => i.id === id) || {}, patch); return done(); },
