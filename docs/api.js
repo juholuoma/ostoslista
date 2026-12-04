@@ -19,16 +19,19 @@ export async function makeSupabase(cfg) {
     async sendCode(email) { ck(await sb.auth.signInWithOtp({ email, options: { shouldCreateUser: true } })); },
     async verify(email, token) { ck(await sb.auth.verifyOtp({ email, token, type: "email" })); },
     // Kirjautuminen kutsukoodilla ilman sähköpostia: edge function luo vierastunnuksen ja liittää sen ruokakuntaan.
-    async joinWithCode(code, name) {
+    async guestSignIn(payload) {
       const res = await fetch(`${cfg.SUPABASE_URL}/functions/v1/join-with-code`, {
         method: "POST",
         headers: { "Content-Type": "application/json", apikey: cfg.SUPABASE_ANON_KEY },
-        body: JSON.stringify({ code, name }),
+        body: JSON.stringify(payload),
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body.error || "join_failed");
       ck(await sb.auth.verifyOtp({ token_hash: body.token_hash, type: "email" }));
     },
+    joinWithCode(code, name) { return api.guestSignIn({ action: "join", code, name }); },
+    // Uusi ruokakunta suoraan kirjautumisnäkymästä, ilman sähköpostia (luo vierastunnuksen ja ruokakunnan).
+    createGuestHousehold(household, name) { return api.guestSignIn({ action: "create", household, name }); },
     async signOut() { channel && sb.removeChannel(channel); channel = null; await sb.auth.signOut(); hh = null; },
 
     // Käyttäjällä voi olla useita ruokakuntia. Valittu ruokakunta muistetaan selaimessa (localStorage).
@@ -119,7 +122,7 @@ export function makeLocal() {
   return {
     demo: true,
     async user() { return { id: "demo", email: "demo" }; },
-    async sendCode() {}, async verify() {}, async joinWithCode() {}, async signOut() { s = fresh(); save(); },
+    async sendCode() {}, async verify() {}, async joinWithCode() {}, async createGuestHousehold() {}, async signOut() { s = fresh(); save(); },
     async household() { return s.hh; },
     async households() { return [{ id: s.hh.id, name: s.hh.name }]; },
     async switchHousehold() { return s.hh; },

@@ -33,7 +33,7 @@ const appendAll = (root, ...kids) => root.append(...kids.flat(Infinity).filter((
 // Kutsukoodilla liittynyt vieras näytetään nimellä, ei keksityllä sähköpostilla.
 function userLabel() {
   const u = S.user; if (!u) return "";
-  if (u.user_metadata?.guest) return `${u.user_metadata.name || "Vieras"} (kutsukoodilla)`;
+  if (u.user_metadata?.guest) return `${u.user_metadata.name || "Vieras"} (vieras)`;
   return u.email || "";
 }
 const fmtDate =(iso) => new Date(iso).toLocaleDateString("fi-FI", { weekday: "short", day: "numeric", month: "numeric", year: "numeric" });
@@ -432,7 +432,15 @@ function showScreen(...kids) {
 }
 function loginScreen() {
   const err = h("div", { class: "err" }), email = h("input", { type: "email", placeholder: "sähköpostiosoite", autocomplete: "email", inputmode: "email" });
-  const go = async (fn) => { err.textContent = ""; try { await fn(); } catch (e) { err.textContent = e.message || String(e); } };
+  const go = async (fn) => {
+    err.textContent = "";
+    try { await fn(); }
+    catch (e) {
+      err.textContent = /rate limit/i.test(e.message || "")
+        ? "Sähköpostien lähetysraja on täynnä. Yritä myöhemmin uudelleen tai jatka alla ilman sähköpostia."
+        : e.message || String(e);
+    }
+  };
   const stepCode = (addr) => {
     const code = h("input", { placeholder: "Koodi sähköpostista", inputmode: "numeric", autocomplete: "one-time-code", maxlength: 10 });
     showScreen(h("div", { class: "logo" }, "📬"), h("h1", null, "Syötä koodi"), h("p", { class: "hint" }, `Lähetimme kirjautumiskoodin osoitteeseen ${addr}.`), code,
@@ -442,17 +450,30 @@ function loginScreen() {
   };
   const code = h("input", { placeholder: "Kutsukoodi", autocapitalize: "none", autocomplete: "off", value: localStorage.getItem("pendingJoin") || "" });
   const guestName = h("input", { placeholder: "Nimesi (valinnainen)", maxlength: 40, autocomplete: "nickname" });
-  const joinErr = { invalid_code: "Kutsukoodi ei kelpaa", too_many_guests: "Ruokakunnassa on jo liian monta kutsukoodilla liittynyttä" };
-  const goCode = async () => {
-    err.textContent = ""; if (!code.value.trim()) { err.textContent = "Kirjoita kutsukoodi"; return; }
-    try { await api.joinWithCode(code.value, guestName.value); localStorage.removeItem("pendingJoin"); await boot(); }
-    catch (e) { err.textContent = joinErr[e.message] || "Kirjautuminen kutsukoodilla epäonnistui"; }
+  const newHh = h("input", { placeholder: "Uuden ruokakunnan nimi, esim. Virtasen perhe", maxlength: 40, autocomplete: "off" });
+  const joinErr = {
+    invalid_code: "Kutsukoodi ei kelpaa",
+    too_many_guests: "Ruokakunnassa on jo liian monta ilman sähköpostia liittynyttä",
+    too_many_requests: "Liian monta uutta tunnusta juuri nyt. Yritä myöhemmin uudelleen.",
   };
+  // Kirjautuminen ilman sähköpostia: liitytään koodilla tai luodaan uusi ruokakunta.
+  const guest = async (fn, fallback) => {
+    err.textContent = "";
+    try { await fn(); localStorage.removeItem("pendingJoin"); await boot(); }
+    catch (e) { err.textContent = joinErr[e.message] || fallback; }
+  };
+  const goCode = () => {
+    if (!code.value.trim()) { err.textContent = "Kirjoita kutsukoodi"; return; }
+    return guest(() => api.joinWithCode(code.value, guestName.value), "Kirjautuminen kutsukoodilla epäonnistui");
+  };
+  const goCreate = () => guest(() => api.createGuestHousehold(newHh.value, guestName.value), "Ruokakunnan luonti epäonnistui");
   showScreen(h("div", { class: "logo" }, "🛒"), h("h1", null, "Ostoslista"), h("p", { class: "hint" }, "Kirjaudu sähköpostilla, salasanaa ei tarvita."), email,
     h("button", { class: "primary", type: "button", onclick: () => go(async () => { const a = email.value.trim(); if (!a) return; await api.sendCode(a); stepCode(a); }) }, "Lähetä koodi"),
-    h("div", { class: "or" }, "tai kutsukoodilla"), code, guestName,
-    h("button", { class: "ghost", type: "button", onclick: goCode }, "Jatka kutsukoodilla"),
-    h("p", { class: "hint" }, "Ei sähköpostia tarvita. Kirjautuminen säilyy tällä laitteella, ja jos tyhjennät selaimen tiedot, anna koodi uudelleen."), err);
+    h("div", { class: "or" }, "tai ilman sähköpostia"), guestName,
+    code, h("button", { class: "ghost", type: "button", onclick: goCode }, "Jatka kutsukoodilla"),
+    h("div", { class: "or" }, "tai"),
+    newHh, h("button", { class: "ghost", type: "button", onclick: goCreate }, "Luo uusi ruokakunta"),
+    h("p", { class: "hint" }, "Ilman sähköpostia kirjautuminen säilyy vain tällä laitteella. Jos selaimen tiedot tyhjenevät, takaisin pääsee vain ruokakunnan kutsukoodilla, joten kerro koodi myös muille jäsenille."), err);
 }
 function setupScreen() {
   const err = h("div", { class: "err" });
