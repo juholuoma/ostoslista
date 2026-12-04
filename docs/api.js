@@ -107,8 +107,9 @@ export async function makeSupabase(cfg) {
     async saveLayout(l) { ck(await sb.from("layouts").upsert({ id: l.id, household_id: hh.id, name: l.name, categories: l.categories })); },
     async deleteLayout(id) { ck(await sb.from("layouts").delete().eq("id", id)); },
 
-    async finishList({ listId, name, carryIds }) {
-      ck(await sb.from("lists").update({ status: "archived", archived_at: nowIso(), name }).eq("id", listId));
+    async updateList(id, patch) { ck(await sb.from("lists").update(patch).eq("id", id)); },
+    async finishList({ listId, name, store, carryIds }) {
+      ck(await sb.from("lists").update({ status: "archived", archived_at: nowIso(), name, store: store || null }).eq("id", listId));
       const list = ck(await sb.from("lists").insert({ household_id: hh.id }).select().single());
       if (carryIds.length) ck(await sb.from("items").update({ list_id: list.id }).in("id", carryIds));
       return list;
@@ -189,9 +190,10 @@ export function makeLocal() {
       return done();
     },
     async deleteLayout(id) { s.layouts = s.layouts.filter((l) => l.id !== id); return done(); },
-    async finishList({ listId, name, carryIds }) {
+    async updateList(id, patch) { Object.assign(s.lists.find((l) => l.id === id) || {}, patch); return done(); },
+    async finishList({ listId, name, store, carryIds }) {
       const old = s.lists.find((l) => l.id === listId);
-      Object.assign(old, { status: "archived", archived_at: nowIso(), name });
+      Object.assign(old, { status: "archived", archived_at: nowIso(), name, store: store || null });
       const list = { id: crypto.randomUUID(), name: "Ostoslista", status: "active", created_at: nowIso(), archived_at: null };
       s.lists.push(list);
       s.items.filter((i) => carryIds.includes(i.id)).forEach((i) => (i.list_id = list.id));

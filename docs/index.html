@@ -41,6 +41,10 @@
 
     <main id="main" data-tab="list">
       <section id="listPane" aria-label="Aktiivinen lista">
+        <label class="listHead" title="Napauta muokataksesi listan nimeä">
+          <input id="listName" type="text" maxlength="60" placeholder="Ostoslista" aria-label="Listan nimi" enterkeyhint="done" autocomplete="off" autocapitalize="sentences">
+          <span class="pen" aria-hidden="true">✎</span>
+        </label>
         <form id="addForm" autocomplete="off">
           <input id="addInput" type="text" enterkeyhint="done" placeholder="Lisää tuote…" maxlength="80" autocapitalize="sentences">
           <button type="submit" class="primary">Lisää</button>

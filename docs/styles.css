@@ -49,6 +49,19 @@ h2 { margin: 0; font-size: 17px; }
   #pastPane { position: sticky; top: 12px; max-height: calc(100dvh - 24px); overflow: auto; }
 }
 
+.listHead { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; cursor: text; }
+#listName { flex: 1; min-width: 0; font: inherit; font-size: 20px; font-weight: 700; color: var(--ink); background: none;
+  border: 1px solid transparent; border-radius: 10px; padding: 6px 8px; margin-left: -8px; text-overflow: ellipsis; }
+#listName:hover { border-color: var(--line); }
+#listName:focus { outline: 2px solid var(--accent); border-color: transparent; background: var(--card); }
+.listHead .pen { color: var(--muted); font-size: 16px; }
+#listName:focus + .pen { visibility: hidden; }
+.checkline { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.checkline input { width: 22px; height: 22px; accent-color: var(--accent); }
+details.hist summary .htitle { display: grid; gap: 2px; min-width: 0; padding: 6px 0; }
+details.hist summary .htitle b { overflow-wrap: anywhere; }
+details.hist .hedit { display: flex; gap: 8px; margin-bottom: 8px; }
+details.hist .hedit > * { flex: 1; }
 #addForm { display: flex; gap: 8px; }
 #addInput { flex: 1; min-width: 0; min-height: 48px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); }
 #addInput:focus, #pastSearch:focus { outline: 2px solid var(--accent); border-color: transparent; }

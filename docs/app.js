@@ -61,7 +61,8 @@ function rebuildCats() {
 const catOf = (id) => catMap.get(id) || catMap.get("muu");
 // Järjestys: tunnetut ryhmät annetussa järjestyksessä, puuttuvat (uudet) loppuun, poistetut pois.
 const normOrder = (ids) => { const known = ids.filter((id) => catMap.has(id)); return [...known, ...catList.map((c) => c.id).filter((id) => !known.includes(id))]; };
-const layout = () => S.layouts.find((l) => l.id === S.layoutId) || S.layouts[0] || { id: null, name: "Oletusjärjestys", categories: DEFAULT_ORDER };
+const DEFAULT_LIST = "Ostoslista", DEFAULT_LAYOUT = "Oletusjärjestys";
+const layout = () => S.layouts.find((l) => l.id === S.layoutId) || S.layouts[0] || { id: null, name: DEFAULT_LAYOUT, categories: DEFAULT_ORDER };
 function resolve(name, emoji, category) {
   const m = S.memory.get(nameKey(name)); const g = guess(name);
   return {
@@ -71,10 +72,11 @@ function resolve(name, emoji, category) {
   };
 }
 
+// Palauttaa true, jos tallennus onnistui.
 async function run(fn) {
   pending++;
-  try { await fn(); }
-  catch (e) { console.error(e); toast("Tallennus epäonnistui, ladataan uudelleen"); await reload(); }
+  try { await fn(); return true; }
+  catch (e) { console.error(e); toast("Tallennus epäonnistui, ladataan uudelleen"); await reload().catch(console.error); return false; }
   finally { pending--; }
 }
 function applyData(d) {
@@ -165,20 +167,54 @@ async function removeItem(it) {
 async function finishShopping() {
   const done = S.items.filter((i) => i.done), left = S.items.filter((i) => !i.done);
   if (!done.length) return toast("Kuittaa ensin ostetut tuotteet");
-  let carry = true;
-  if (left.length) {
-    const r = await choose("Päätä ostokset",
-      `${done.length} ostettua tallentuu vanhoihin listoihin. ${left.length} tuotetta jäi kuittaamatta.`,
-      [{ label: "Siirrä ne uudelle listalle", value: "carry", primary: true },
-       { label: "Jätä ne vanhaan listaan", value: "leave" }, { label: "Peruuta", value: null }]);
-    if (!r) return; carry = r === "carry";
-  }
-  const name = "Ostokset " + new Date().toLocaleDateString("fi-FI");
-  await run(async () => {
-    S.list = await api.finishList({ listId: S.list.id, name, carryIds: carry ? left.map((i) => i.id) : [] });
-    await reload();
+  const dated = "Ostokset " + new Date().toLocaleDateString("fi-FI");
+  const named = S.list.name && S.list.name !== DEFAULT_LIST;
+  const layoutName = layout().name;
+  const f = {
+    name: named ? S.list.name : dated,
+    // Kaupaksi tarjotaan valittu kaupan järjestys, jos se on nimetty, muuten viimeksi käytetty kauppa.
+    store: layoutName && layoutName !== DEFAULT_LAYOUT ? layoutName : localStorage.getItem("lastStore") || "",
+    carry: true,
+  };
+  openSheet("Päätä ostokset", (root, ctx) => {
+    appendAll(root,
+      h("p", { class: "hint" }, `${done.length} ostettua tallentuu vanhoihin listoihin.` + (left.length ? ` ${left.length} tuotetta jäi kuittaamatta.` : "")),
+      h("div", { class: "field" }, h("label", { for: "finName" }, "Listan nimi"),
+        h("input", { id: "finName", value: f.name, maxlength: 60, oninput: (e) => (f.name = e.target.value) })),
+      h("div", { class: "field" }, h("label", { for: "finStore" }, "Kauppa"),
+        h("input", { id: "finStore", value: f.store, maxlength: 60, list: "storeOptions", placeholder: "esim. Prisma Kaleva", oninput: (e) => (f.store = e.target.value) }),
+        storeOptions()),
+      left.length ? h("label", { class: "checkline" },
+        h("input", { type: "checkbox", checked: f.carry, onchange: (e) => (f.carry = e.target.checked) }),
+        `Siirrä kuittaamattomat (${left.length}) uudelle listalle`) : null,
+      h("div", { class: "btnrow" },
+        h("button", { class: "primary", type: "button", onclick: submit }, "✔ Tallenna lista"),
+        h("button", { class: "ghost", type: "button", onclick: () => ctx.close() }, "Peruuta")));
+    async function submit() {
+      const name = cleanName(f.name).slice(0, 60) || dated, store = cleanName(f.store).slice(0, 60);
+      if (store) localStorage.setItem("lastStore", store);
+      ctx.close();
+      const ok = await run(async () => {
+        S.list = await api.finishList({ listId: S.list.id, name, store, carryIds: f.carry ? left.map((i) => i.id) : [] });
+        await reload();
+      });
+      if (ok) toast("Lista tallennettu ✔");
+    }
   });
-  toast("Lista tallennettu ✔");
+}
+
+// Ehdotukset kauppakenttään: nimetyt kaupan järjestykset ja aiemmin käytetyt kaupat.
+function storeOptions(extra = []) {
+  const names = [...S.layouts.map((l) => l.name).filter((n) => n && n !== DEFAULT_LAYOUT), localStorage.getItem("lastStore"), ...extra];
+  return h("datalist", { id: "storeOptions" }, [...new Set(names.filter(Boolean))].map((n) => h("option", { value: n })));
+}
+
+async function renameActiveList() {
+  const inp = $("#listName"), name = cleanName(inp.value).slice(0, 60) || DEFAULT_LIST;
+  inp.value = name;
+  if (!S.list || name === S.list.name) return;
+  S.list.name = name;
+  if (await run(() => api.updateList(S.list.id, { name }))) toast("Listan nimi tallennettu");
 }
 
 /* ------------------------------------------------------------------ render */
@@ -198,6 +234,7 @@ function itemRow(it, { dim } = {}) {
 }
 function renderList() {
   const body = $("#listBody"); body.replaceChildren();
+  const ln = $("#listName"); if (document.activeElement !== ln) ln.value = S.list?.name || DEFAULT_LIST;
   const open = S.items.filter((i) => !i.done), done = S.items.filter((i) => i.done);
   if (!S.items.length) {
     body.append(h("div", { class: "empty" }, h("span", { class: "big" }, "🧺"), "Lista on tyhjä. Lisää jotain yllä tai napauta tuote oikealta ", h("b", null, "Aiemmin ostetut"), "-listasta."));
@@ -500,7 +537,7 @@ function openLayouts(init) {
 }
 
 /* ----------------------------------------------------------------- history */
-async function openHistory() {
+async function openHistory(openId = null) {
   openSheet("Vanhat listat", (root) => root.append(h("p", { class: "hint" }, "Ladataan…")));
   let lists;
   try { lists = await api.history(); } catch (e) { console.error(e); return toast("Historian lataus epäonnistui"); }
@@ -509,12 +546,39 @@ async function openHistory() {
     for (const l of lists) {
       const its = (l.items || []).sort((a, b) => Number(b.done) - Number(a.done));
       const bought = its.filter((i) => i.done).length;
-      root.append(h("details", { class: "hist" },
-        h("summary", null, h("span", null, fmtDate(l.archived_at || l.created_at)), h("span", { class: "hint" }, `${bought}/${its.length} ostettu`)),
+      root.append(h("details", { class: "hist", open: l.id === openId },
+        h("summary", null,
+          h("span", { class: "htitle" }, h("b", null, l.name || DEFAULT_LIST),
+            h("span", { class: "hint" }, (l.store ? `🏬 ${l.store} · ` : "") + fmtDate(l.archived_at || l.created_at))),
+          h("span", { class: "hint" }, `${bought}/${its.length} ostettu`)),
         h("ul", null, its.map((i) => h("li", { class: i.done ? "" : "undone" }, resolve(i.name, i.emoji, i.category).emoji + " " + i.name + (qtyOf(i) > 1 ? ` ×${qtyOf(i)}` : "")))),
-        h("button", { class: "ghost", type: "button", style: "width:100%;margin-bottom:8px", onclick: () => { ctx.close(); addNames(its.map((i) => ({ name: i.name, qty: qtyOf(i) }))); } }, "Lisää kaikki nykyiselle listalle")));
+        h("div", { class: "hedit" },
+          h("button", { class: "ghost", type: "button", onclick: () => { ctx.close(); addNames(its.map((i) => ({ name: i.name, qty: qtyOf(i) }))); } }, "Lisää kaikki listalle"),
+          h("button", { class: "ghost", type: "button", onclick: () => editPastList(l, lists) }, "✎ Nimi ja kauppa"))));
     }
   });
+}
+
+// Vanhan listan nimen ja kaupan muokkaus; palaa sen jälkeen vanhoihin listoihin samaan listaan.
+function editPastList(l, lists) {
+  const f = { name: l.name || "", store: l.store || "" };
+  const back = () => openHistory(l.id);
+  openSheet("Muokkaa listaa", (root) => {
+    appendAll(root,
+      h("div", { class: "field" }, h("label", { for: "plName" }, "Listan nimi"),
+        h("input", { id: "plName", value: f.name, maxlength: 60, oninput: (e) => (f.name = e.target.value) })),
+      h("div", { class: "field" }, h("label", { for: "plStore" }, "Kauppa"),
+        h("input", { id: "plStore", value: f.store, maxlength: 60, list: "storeOptions", placeholder: "esim. Prisma Kaleva", oninput: (e) => (f.store = e.target.value) }),
+        storeOptions(lists.map((x) => x.store))),
+      h("div", { class: "btnrow" },
+        h("button", { class: "primary", type: "button", onclick: save }, "Tallenna"),
+        h("button", { class: "ghost", type: "button", onclick: back }, "Peruuta")));
+  });
+  async function save() {
+    const patch = { name: cleanName(f.name).slice(0, 60) || l.name || DEFAULT_LIST, store: cleanName(f.store).slice(0, 60) || null };
+    if (await run(() => api.updateList(l.id, patch))) toast("Tallennettu");
+    back();
+  }
 }
 
 /* -------------------------------------------------------------- households */
@@ -734,8 +798,14 @@ $("#addInput").addEventListener("input", renderSuggest);
 $("#pastSearch").addEventListener("input", renderPast);
 $("#pastEdit").onclick = () => { S.pastEdit = !S.pastEdit; renderPast(); };
 $("#hhName").onclick = openHouseholds;
-$("#layoutBtn").onclick = openLayouts;
-$("#historyBtn").onclick = openHistory;
+$("#layoutBtn").onclick = () => openLayouts();
+$("#historyBtn").onclick = () => openHistory();
+$("#listName").addEventListener("change", renameActiveList);
+$("#listName").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); e.target.blur(); }
+  else if (e.key === "Escape") { e.target.value = S.list?.name || DEFAULT_LIST; e.target.blur(); }
+});
+$("#listName").addEventListener("focus", (e) => e.target.select());
 $("#settingsBtn").onclick = openSettings;
 $("#finishBtn").onclick = finishShopping;
 const setTab = (t) => { S.tab = t; $("#main").dataset.tab = t; $("#tabList").classList.toggle("on", t === "list"); $("#tabPast").classList.toggle("on", t === "past"); };
