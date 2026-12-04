@@ -298,30 +298,108 @@ async function saveItem(it, d) {
   await run(async () => { await api.updateItem(it.id, { name, emoji: d.emoji, category: d.category, quantity: it.quantity }); await api.upsertMemory([m]); });
 }
 
-// Vedä ja pudota: tartu kahvaan (⠿) ja vedä rivi uuteen kohtaan. Osoitin kaapataan säilölle, koska rivejä siirretään DOMissa.
+// Vedä ja pudota (.lrow-rivit, data-id). Tartu ⠿-kahvasta heti, hiirellä mistä tahansa rivin kohdasta vetämällä,
+// kosketuksella rivistä pitkällä painalluksella. Rivi seuraa osoitinta, muut liukuvat tieltä animoituna, ja lista
+// vierii itsestään reunoilla. DOM-järjestys ei muutu vedon aikana: lopuksi onDone(ids) saa uuden järjestyksen.
+// Näppäimistö: kahva kohdistettuna ↑/↓ siirtää riviä.
 function makeSortable(container, onDone) {
+  let drag = null;
+  const rowsOf = () => [...container.children].filter((r) => r.classList.contains("lrow"));
+  const finish = (ids, focusId) => {
+    onDone(ids);
+    if (focusId) requestAnimationFrame(() => dlg.querySelector(`.lrow[data-id="${CSS.escape(focusId)}"] .grip`)?.focus());
+  };
+
+  const begin = (row, e) => {
+    const rows = rowsOf(), from = rows.indexOf(row);
+    const rects = rows.map((r) => r.getBoundingClientRect());
+    const gap = rows.length > 1 ? rects[1].top - rects[0].bottom : 8;
+    drag = { row, rows, from, to: from, rects, shift: rects[from].height + gap, startY: e.clientY, y: e.clientY,
+      scroll0: dlg.scrollTop, pid: e.pointerId, raf: 0 };
+    try { container.setPointerCapture(e.pointerId); } catch { /* osoitin ei enää aktiivinen */ }
+    row.classList.add("dragging"); container.classList.add("sorting");
+    navigator.vibrate?.(12);
+    window.addEventListener("pointermove", onMove); window.addEventListener("pointerup", onUp); window.addEventListener("pointercancel", onCancel);
+    place(); drag.raf = requestAnimationFrame(autoScroll);
+  };
+
+  // Laskee kohdepaikan ja siirtää rivejä transformilla. Koordinaatit sisällön mukaan, jotta vieritys ei sotke laskua.
+  const place = () => {
+    const d = drag, R = d.rects, n = R.length;
+    let dy = d.y - d.startY + dlg.scrollTop - d.scroll0;
+    dy = Math.max(R[0].top - R[d.from].top, Math.min(R[n - 1].bottom - R[d.from].bottom, dy));
+    const mid = R[d.from].top + R[d.from].height / 2 + dy;
+    let to = 0;
+    for (let i = 0; i < n; i++) if (i !== d.from && R[i].top + R[i].height / 2 < mid) to++;
+    d.to = to; d.dy = dy;
+    d.rows.forEach((r, i) => {
+      if (i === d.from) { r.style.transform = `translateY(${dy}px) scale(1.02)`; return; }
+      const off = d.from < to && i > d.from && i <= to ? -d.shift : to < d.from && i >= to && i < d.from ? d.shift : 0;
+      r.style.transform = off ? `translateY(${off}px)` : "";
+    });
+    // Järjestysnumerot päivittyvät vedon aikana.
+    const order = d.rows.map((_, i) => i).filter((i) => i !== d.from); order.splice(to, 0, d.from);
+    order.forEach((ri, pos) => { const num = d.rows[ri].querySelector(".num"); if (num) num.textContent = `${pos + 1}.`; });
+  };
+
+  const autoScroll = () => {
+    if (!drag) return;
+    const box = dlg.getBoundingClientRect(), edge = 70, y = drag.y;
+    const v = y < box.top + edge ? -(box.top + edge - y) : y > box.bottom - edge ? y - (box.bottom - edge) : 0;
+    if (v) { const before = dlg.scrollTop; dlg.scrollTop += Math.max(-18, Math.min(18, v / 3)); if (dlg.scrollTop !== before) place(); }
+    drag.raf = requestAnimationFrame(autoScroll);
+  };
+
+  const onMove = (e) => { if (!drag || e.pointerId !== drag.pid) return; e.preventDefault(); drag.y = e.clientY; place(); };
+
+  const end = (commit) => {
+    const d = drag; if (!d) return;
+    drag = null; cancelAnimationFrame(d.raf);
+    window.removeEventListener("pointermove", onMove); window.removeEventListener("pointerup", onUp); window.removeEventListener("pointercancel", onCancel);
+    const ids = d.rows.map((r) => r.dataset.id), id = ids[d.from];
+    const moved = commit && d.to !== d.from;
+    // Pudotettu rivi liukuu paikalleen ennen uudelleenpiirtoa.
+    const R = d.rects, target = !moved ? 0 : d.to > d.from ? R[d.to].bottom - R[d.from].bottom : R[d.to].top - R[d.from].top;
+    d.row.classList.add("settling"); d.row.style.transform = `translateY(${target}px)`;
+    if (!moved) d.rows.forEach((r) => { if (r !== d.row) r.style.transform = ""; });
+    setTimeout(() => {
+      container.classList.remove("sorting");
+      d.rows.forEach((r) => { r.classList.remove("dragging", "settling"); r.style.transform = ""; });
+      if (moved) { ids.splice(d.from, 1); ids.splice(d.to, 0, id); finish(ids); }
+      else d.rows.forEach((r, i) => { const num = r.querySelector(".num"); if (num) num.textContent = `${i + 1}.`; });
+    }, 160);
+  };
+  const onUp = (e) => { if (drag && e.pointerId === drag.pid) end(true); };
+  const onCancel = (e) => { if (drag && e.pointerId === drag.pid) end(false); };
+
   container.addEventListener("pointerdown", (e) => {
-    const grip = e.target.closest?.(".grip"); if (!grip || !container.contains(grip)) return;
-    const row = grip.closest(".lrow"); e.preventDefault();
-    try { container.setPointerCapture(e.pointerId); } catch { /* ei aktiivista osoitinta (esim. testi) */ }
-    row.classList.add("dragging");
-    const move = (ev) => {
-      const y = ev.clientY, box = dlg.getBoundingClientRect();
-      if (y < box.top + 50) dlg.scrollTop -= 12; else if (y > box.bottom - 50) dlg.scrollTop += 12;
-      let before = null;
-      for (const sib of container.children) {
-        if (sib === row) continue;
-        const r = sib.getBoundingClientRect();
-        if (y < r.top + r.height / 2) { before = sib; break; }
-      }
-      if (before !== row.nextElementSibling) container.insertBefore(row, before);
+    if (drag || e.button > 0) return;
+    const row = e.target.closest?.(".lrow"); if (!row || !container.contains(row)) return;
+    if (e.target.closest(".grip")) { e.preventDefault(); begin(row, e); return; }
+    if (e.target.closest("button, input, select, a")) return;
+    // Muualla rivillä: hiirellä veto alkaa 5 px liikkeen jälkeen, kosketuksella pitkästä painalluksesta (ilman liikettä = ei vieritystä).
+    const x0 = e.clientX, y0 = e.clientY, pid = e.pointerId, touch = e.pointerType !== "mouse";
+    let last = e;
+    const stop = () => { clearTimeout(timer); window.removeEventListener("pointermove", mv); window.removeEventListener("pointerup", stop); window.removeEventListener("pointercancel", stop); };
+    const mv = (ev) => {
+      if (ev.pointerId !== pid) return; last = ev;
+      const dist = Math.hypot(ev.clientX - x0, ev.clientY - y0);
+      if (touch) { if (dist > 8) stop(); } else if (dist > 5) { stop(); begin(row, { clientY: y0, pointerId: pid }); drag.y = ev.clientY; place(); }
     };
-    const up = () => {
-      container.removeEventListener("pointermove", move); container.removeEventListener("pointerup", up); container.removeEventListener("pointercancel", up);
-      row.classList.remove("dragging");
-      onDone([...container.children].map((x) => x.dataset.id));
-    };
-    container.addEventListener("pointermove", move); container.addEventListener("pointerup", up); container.addEventListener("pointercancel", up);
+    const timer = touch ? setTimeout(() => { stop(); begin(row, last); }, 300) : 0;
+    window.addEventListener("pointermove", mv); window.addEventListener("pointerup", stop); window.addEventListener("pointercancel", stop);
+  });
+  // Kosketusvieritys estetään vain vedon aikana; pitkä painallus ei avaa valikkoa.
+  container.addEventListener("touchmove", (e) => { if (drag) e.preventDefault(); }, { passive: false });
+  container.addEventListener("contextmenu", (e) => { if (e.target.closest(".lrow") && !e.target.closest("input, select")) e.preventDefault(); });
+
+  container.addEventListener("keydown", (e) => {
+    const grip = e.target.closest?.(".grip"); if (!grip || drag) return;
+    const dir = e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : 0; if (!dir) return;
+    e.preventDefault();
+    const ids = rowsOf().map((r) => r.dataset.id), id = grip.closest(".lrow").dataset.id, i = ids.indexOf(id), j = i + dir;
+    if (j < 0 || j >= ids.length) return;
+    [ids[i], ids[j]] = [ids[j], ids[i]]; finish(ids, id);
   });
 }
 
@@ -387,7 +465,8 @@ function openLayouts(init) {
       const c = catOf(id);
       return h("div", { class: "lrow", "data-id": id },
         h("button", { class: "grip", type: "button", title: "Vedä siirtääksesi", "aria-label": `Siirrä vetämällä: ${c.label}` }, "⠿"),
-        h("span", null, `${i + 1}. ${c.emoji} ${c.label}`),
+        h("span", { class: "num" }, `${i + 1}.`),
+        h("span", { class: "lbl" }, `${c.emoji} ${c.label}`),
         h("button", { type: "button", "aria-label": `Muokkaa ryhmää: ${c.label}`, title: "Muokkaa tuoteryhmää",
           onclick: () => editCategory(c, (r) => { if (r?.removed) draft.categories = draft.categories.filter((x) => x !== r.removed); back(); }) }, "✎"),
         h("button", { type: "button", disabled: i === 0, "aria-label": "Ylös", onclick: () => move(i, -1) }, "▲"),
@@ -395,7 +474,7 @@ function openLayouts(init) {
     }));
     makeSortable(rows, (ids) => { draft.categories = ids; ctx.redo(); });
     appendAll(root,
-      h("p", { class: "hint" }, "Lista järjestyy sen mukaan, missä järjestyksessä osastot tulevat vastaan kaupassa. Vedä ⠿-kahvasta tai käytä nuolia. Tallenna eri kaupoille omat järjestykset."),
+      h("p", { class: "hint" }, "Lista järjestyy sen mukaan, missä järjestyksessä osastot tulevat vastaan kaupassa. Vedä riviä (puhelimessa paina ensin hetki pohjassa) tai ⠿-kahvasta, tai käytä nuolia. Tallenna eri kaupoille omat järjestykset."),
       h("div", { class: "field" }, h("label", null, "Kauppa"),
         h("select", { onchange: (e) => { sel = e.target.value; load(); ctx.redo(); } },
           S.layouts.map((l) => h("option", { value: l.id, selected: l.id === sel }, l.name)))),

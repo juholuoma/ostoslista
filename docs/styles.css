@@ -121,12 +121,19 @@ dialog#sheet::backdrop { background: #0007; }
 .member { display: flex; align-items: center; gap: 8px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
 .member .em { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .member .me { font-size: 12px; color: var(--muted); }
-.lrow { display: flex; align-items: center; gap: 6px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 4px 4px 4px 4px; }
-.lrows { display: grid; gap: 8px; }
-.lrow .grip { width: 38px; font-size: 20px; color: var(--muted); cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
-.lrow.dragging { background: var(--accent-soft); border-color: var(--accent); box-shadow: 0 6px 18px #0002; }
-.lrow.dragging .grip { cursor: grabbing; }
-.lrow span { flex: 1; }
+.lrow { display: flex; align-items: center; gap: 6px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 4px;
+  position: relative; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; transition: transform .18s ease, box-shadow .15s; }
+.lrows { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.lrows.sorting .lrow { will-change: transform; }
+.lrows.sorting, .lrows.sorting * { cursor: grabbing !important; }
+.lrow .grip { width: 44px; font-size: 22px; color: var(--muted); cursor: grab; touch-action: none; }
+.lrow.dragging { z-index: 2; transition: box-shadow .15s; background: var(--accent-soft); border-color: var(--accent); box-shadow: 0 12px 28px #0003; }
+.lrow.dragging.settling { transition: transform .15s ease, box-shadow .15s; box-shadow: 0 2px 6px #0001; }
+.lrow .num { min-width: 1.8em; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+.lrow .lbl { flex: 1; min-width: 0; overflow-wrap: break-word; hyphens: auto; cursor: grab; }
+@media (max-width: 480px) { .lrow { gap: 0; } .lrow button { width: 34px; height: 40px; font-size: 16px; } .lrow .grip { width: 34px; font-size: 20px; }
+  .lrow .num { min-width: 1.5em; margin-right: 4px; } }
+@media (prefers-reduced-motion: reduce) { .lrow, .lrow.dragging.settling { transition: none; } }
 .lrow button { width: 42px; height: 42px; border: 0; background: none; font-size: 18px; border-radius: 10px; }
 .lrow button:disabled { opacity: .25; }
 details.hist { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 4px 12px; }
