@@ -28,7 +28,13 @@ async function copy(text) {
   try { await navigator.clipboard.writeText(text); toast("Kopioitu"); }
   catch { toast("Kopioi käsin"); }
 }
-const fmtDate = (iso) => new Date(iso).toLocaleDateString("fi-FI", { weekday: "short", day: "numeric", month: "numeric", year: "numeric" });
+// Kutsukoodilla liittynyt vieras näytetään nimellä, ei keksityllä sähköpostilla.
+function userLabel() {
+  const u = S.user; if (!u) return "";
+  if (u.user_metadata?.guest) return `${u.user_metadata.name || "Vieras"} (kutsukoodilla)`;
+  return u.email || "";
+}
+const fmtDate =(iso) => new Date(iso).toLocaleDateString("fi-FI", { weekday: "short", day: "numeric", month: "numeric", year: "numeric" });
 
 /* -------------------------------------------------------------------- state */
 let api;
@@ -232,8 +238,8 @@ function renderSuggest() {
 function render() {
   $("#hhName").textContent = S.hh?.name || "Ostoslista";
   $("#layoutName").textContent = layout().name;
-  const who = $("#whoami"); who.hidden = !S.user?.email;
-  who.textContent = S.user?.email ? `👤 ${S.user.email}` : ""; who.title = S.user?.email ? `Kirjautunut: ${S.user.email}` : "";
+  const who = $("#whoami"), label = userLabel(); who.hidden = !label;
+  who.textContent = label ? `👤 ${label}` : ""; who.title = label ? `Kirjautunut: ${label}` : "";
   renderList(); renderPast();
 }
 
@@ -394,7 +400,7 @@ function openSettings() {
     };
     root.append(
       h("div", { class: "field" }, h("label", null, "Kirjautunut käyttäjä"),
-        h("div", { class: "member" }, h("span", null, "👤"), h("span", { class: "em" }, S.user?.email || "tuntematon"))),
+        h("div", { class: "member" }, h("span", null, "👤"), h("span", { class: "em" }, userLabel() || "tuntematon"))),
       h("div", { class: "field" }, h("label", null, "Ruokakunnan jäsenet"), membersBox, pendingBox),
       h("form", { class: "field", onsubmit: submitAdd },
         h("label", null, "Lisää jäsen sähköpostilla (ei kutsua)"),
@@ -432,8 +438,19 @@ function loginScreen() {
       h("button", { class: "linkish", type: "button", onclick: loginScreen }, "← Vaihda osoite"));
     code.focus();
   };
+  const code = h("input", { placeholder: "Kutsukoodi", autocapitalize: "none", autocomplete: "off", value: localStorage.getItem("pendingJoin") || "" });
+  const guestName = h("input", { placeholder: "Nimesi (valinnainen)", maxlength: 40, autocomplete: "nickname" });
+  const joinErr = { invalid_code: "Kutsukoodi ei kelpaa", too_many_guests: "Ruokakunnassa on jo liian monta kutsukoodilla liittynyttä" };
+  const goCode = async () => {
+    err.textContent = ""; if (!code.value.trim()) { err.textContent = "Kirjoita kutsukoodi"; return; }
+    try { await api.joinWithCode(code.value, guestName.value); localStorage.removeItem("pendingJoin"); await boot(); }
+    catch (e) { err.textContent = joinErr[e.message] || "Kirjautuminen kutsukoodilla epäonnistui"; }
+  };
   showScreen(h("div", { class: "logo" }, "🛒"), h("h1", null, "Ostoslista"), h("p", { class: "hint" }, "Kirjaudu sähköpostilla, salasanaa ei tarvita."), email,
-    h("button", { class: "primary", type: "button", onclick: () => go(async () => { const a = email.value.trim(); if (!a) return; await api.sendCode(a); stepCode(a); }) }, "Lähetä koodi"), err);
+    h("button", { class: "primary", type: "button", onclick: () => go(async () => { const a = email.value.trim(); if (!a) return; await api.sendCode(a); stepCode(a); }) }, "Lähetä koodi"),
+    h("div", { class: "or" }, "tai kutsukoodilla"), code, guestName,
+    h("button", { class: "ghost", type: "button", onclick: goCode }, "Jatka kutsukoodilla"),
+    h("p", { class: "hint" }, "Ei sähköpostia tarvita. Kirjautuminen säilyy tällä laitteella, ja jos tyhjennät selaimen tiedot, anna koodi uudelleen."), err);
 }
 function setupScreen() {
   const err = h("div", { class: "err" });
