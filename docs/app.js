@@ -488,12 +488,12 @@ function loginScreen() {
     if (!needCreds()) return;
     const signedIn = await api.signUp(email.value.trim(), password.value);
     if (signedIn) return boot();
-    note.textContent = "Tunnus luotu. Vahvista sähköpostisi viestissä olevasta linkistä ja kirjaudu sitten sisään salasanallasi.";
+    note.textContent = "Tunnus luotu. Vahvista sähköpostisi viestissä olevasta linkistä ja kirjaudu sitten sisään salasanallasi, niin pääset nimeämään ruokakuntasi.";
   });
   form.append(email, password,
     h("button", { class: "primary", type: "submit" }, "Kirjaudu"),
-    h("button", { class: "ghost", type: "button", onclick: signUp }, "Luo tunnus"));
-  showScreen(h("div", { class: "logo" }, "🛒"), h("h1", null, "Ostoslista"), h("p", { class: "hint" }, "Kirjaudu sähköpostilla ja salasanalla tai luo uusi tunnus."), form, note, err,
+    h("button", { class: "ghost", type: "button", onclick: signUp }, "Luo ruokakunta"));
+  showScreen(h("div", { class: "logo" }, "🛒"), h("h1", null, "Ostoslista"), h("p", { class: "hint" }, "Kirjaudu sähköpostilla ja salasanalla tai luo uusi ruokakunta."), form, note, err,
     h("div", { class: "or" }, "tai ilman salasanaa"),
     h("button", { class: "ghost", type: "button", onclick: () => go(async () => { const a = email.value.trim(); if (!a) { err.textContent = "Kirjoita sähköpostiosoite ylös"; return; } await api.sendCode(a); stepCode(a); }) }, "Lähetä kirjautumiskoodi sähköpostiin"),
     h("p", { class: "hint" }, "Unohtuiko salasana? Kirjaudu koodilla ja aseta uusi salasana asetuksissa (⚙️)."),
